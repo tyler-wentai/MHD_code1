@@ -60,7 +60,7 @@ Without the record's shear (no .json and no --shear) the lines are drawn with th
 
 As a check, Z is compared with D for every line. The red curve on the bottom
 boundary (the x-z plane) is this shear profile z = D(x); the black lines are the x and z axes.
-Both panels mark the plane z = 0 with "simulation domain" (--domain-label) in its top left corner (in the
+Both panels mark the plane z = 0 with "simulation plane" (--domain-label) in its top left corner (in the
 3D view the text lies in the plane). Axes are labelled x/x_0, y/y_0, z/z_0 (the code's units).
 The grey lines on the bottom boundary are carried by the same flow: the lines that lay at z = z0 at
 t = 0 are now at z0 + D(x).
@@ -615,7 +615,7 @@ def main():
                     help="skip lines whose flux is within this fraction of psi(0,0) of an X-point's (default: %(default)s)")
     ap.add_argument("--rope-levels", type=int, default=3, help="number of helical field lines drawn in the flux rope (0: none; default: %(default)s)")
     ap.add_argument("--rope-turns", type=int, default=2, help="turns drawn of each flux-rope line (default: %(default)s)")
-    ap.add_argument("--rope-color", default="tab:purple", help="colour of the flux-rope lines (default: %(default)s)")
+    ap.add_argument("--rope-color", default="#6a1b9a", help="colour of the flux-rope lines (dark purple) (default: %(default)s)")
     ap.add_argument("--xmax", type=float, default=5.0, help="plot |x| <= xmax (default: %(default)s)")
     ap.add_argument("--ymax", type=float, default=12.0, help="plot 0 <= y <= ymax (default: %(default)s)")
     ap.add_argument("--zmax", type=float, help="plot |z| <= zmax (default: fit the field lines)")
@@ -646,7 +646,7 @@ def main():
     ap.add_argument("--elev", type=float, default=22.0, help="view elevation in degrees (default: %(default)s)")
     ap.add_argument("--azim", type=float, default=-70.0, help="view azimuth in degrees (default: %(default)s)")
     ap.add_argument("--zoom", type=float, default=0.95, help="size of the 3D box in its panel (default: %(default)s)")
-    ap.add_argument("--domain-label", default="simulation domain",
+    ap.add_argument("--domain-label", default="simulation plane",
                     help="label in the top right corner of the plane z = 0 ('' for none; default: %(default)s)")
     ap.add_argument("--shear-color", default="red", help="colour of the shear profile (default: %(default)s)")
     ap.add_argument("--tint-alpha", type=float, default=0.35, help="opacity of the faint tint marking the rest of the plane (default: %(default)s)")
