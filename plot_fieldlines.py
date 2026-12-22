@@ -29,7 +29,7 @@ psi(x0, y=0) for all t. Let Z be half the z-extent of the line (the integral abo
     drift of Z, ~1%, and the slow resistive slippage of the outermost lines, up to ~16% late in the
     run with eta = 1e-3).
   - Reconnected: the line from (x0, 0, D) now ends at (-x0, 0, D - 2Z), and the one from
-    (-x0, 0, -D) at (x0, 0, -D + 2Z): both are drawn (in --recon-color if given). After reconnection
+    (-x0, 0, -D) at (x0, 0, -D + 2Z): both are drawn (in --recon-color, blue by default). After reconnection
     under an X-point they are short, much less sheared loops.
   - Lines whose flux psi(x0, 0) is within --xpoint-band of that of an X-point on the axis are
     skipped: they run along the separatrix, where B_p ~ 0, and wind far along z.
@@ -468,7 +468,7 @@ def main():
     ap.add_argument("--shear", type=float, help="shear of the record, if it has no .json (needed to anchor the lines at their footpoints)")
     ap.add_argument("--recon-tol", type=float, default=0.3,
                     help="a line counts as reconnected when |Z - D| > recon_tol*D (default: %(default)s)")
-    ap.add_argument("--recon-color", help="colour of the reconnected lines (default: as the others)")
+    ap.add_argument("--recon-color", default="tab:blue", help="colour of the reconnected lines (default: %(default)s)")
     ap.add_argument("--xpoint-band", type=float, default=0.005,
                     help="skip lines whose flux is within this fraction of psi(0,0) of an X-point's (default: %(default)s)")
     ap.add_argument("--rope-levels", type=int, default=3, help="number of helical field lines drawn in the flux rope (0: none; default: %(default)s)")
