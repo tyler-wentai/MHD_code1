@@ -91,3 +91,21 @@ MHD_codeV1.13:
 	* Added the ability to decelerate the photospheric shear flow. 
 	* Added the pertinent subroutines to calculate the resistivity terms in the governing equations for psi and Bz. 
 
+
+MHD_codeV1.14:
+(2026/12/21)
+	* [Upgrade on MHD_codeV1.13]
+	* BUG FIX (changes the numerics): the semi-implicit operator was never applied. stepon() assigned cx, cy, cz, cs = calc_cMAX(...) as local variables, so calc_cMATRIX and calc_correctRIGHT always used the module-level cx = cy = cz = cs = 0, i.e. the corrector was explicit apart from the implicit viscosity. The max speeds are now passed explicitly. semiLOG = False reproduces the V1.13 numerics (e.g. to continue a V1.13 run consistently).
+	* Vectorized all per-grid-point loops with NumPy array operations: same 3-point stencils, boundary conditions and order of operations. Agrees with V1.13 to ~1e-13 relative (rounding) on every variable, checked step by step from a randomly perturbed state, with and without the semi-implicit operator, resistivity, gravity and viscosity, through all shear-flow phases.
+	  Speed per step (121 x 159 grid): V1.13 ~1.5 s; V1.14 ~0.01 s with semiLOG = False, ~0.09 s with semiLOG = True (three sparse LU factorizations per step). The LU factorizations are reused while the matrix is unchanged (cmaxEVERY > 1 recomputes the speeds, and refactors, only every cmaxEVERY steps) and use the MMD_AT_PLUS_A ordering (~1.7x faster than SciPy's default).
+	* BUG FIX: the main loop ran nstep_end+1 steps whatever the starting nstep (the V1.13 restart from 71401 would have run to step 156403). The run now stops when nstep reaches nstep_end, and the final state is always recorded.
+	* BUG FIX: recorded states and plots were still named "V1.12_n..."; now runNAME + "_n...".
+	* BUG FIX: shearMAX kept growing at vzMAX after the deceleration (tDEC) and after the shear flow stopped; it now follows the same schedule as the bottom boundary flow (no change before tDEC).
+	* BUG FIX: jz at the origin used dycCOEF[0], which is all zeros, so it was always 0; now the forward-biased stencil. Diagnostic only (jzfile.txt, records): jz on the bottom row does not enter the equations.
+	* BUG FIX: np.float in the uniform grid (removed in NumPy 1.24); xxx loop compared with myp instead of mxp (harmless).
+	* Restarts: record() also writes <record>.json with nstep, timeSIM, shearMAX, dt and the run settings; a restart reads nstep, timeSIM, shearMAX from it (older records without one use the values set in the file). A restart appends to jzfile.txt, shearfile.txt and shear_rec.txt instead of erasing them, and no longer re-writes the file it started from. The record layout itself is unchanged.
+	* Resistivity switch-on time is the parameter tRESI (was a hard-coded 1080 in the main loop); it applies from the first step that starts at timeSIM > tRESI.
+	* Startup plots (grid, smoothing profile, initial density and Alfven speed) are one figure, shown only if showINITPLOTS = True: they blocked the run until closed.
+	* The run stops with the grid point, step and time at the first NaN or non-positive density (NaNs used to pass the speed-of-light check unnoticed).
+	* One status line every printEVERY steps instead of ~5 lines per step; diagnostic files are flushed at every record; diagnostic_plotter closes its figures; plotLOG saves a plot with every record.
+	* Grid parameters (dxMIN, dxMAX, xSPREAD, ...) moved to the top of the file; if __name__ == "__main__": guard so the file can be imported for analysis.
