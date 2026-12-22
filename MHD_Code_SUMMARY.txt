@@ -93,7 +93,7 @@ MHD_codeV1.13:
 
 
 MHD_codeV1.14:
-(2026/12/21)
+(2026/12/21) via Claude Code (Opus 5.5 xhigh)
 	* [Upgrade on MHD_codeV1.13]
 	* BUG FIX (changes the numerics): the semi-implicit operator was never applied. stepon() assigned cx, cy, cz, cs = calc_cMAX(...) as local variables, so calc_cMATRIX and calc_correctRIGHT always used the module-level cx = cy = cz = cs = 0, i.e. the corrector was explicit apart from the implicit viscosity. The max speeds are now passed explicitly. semiLOG = False reproduces the V1.13 numerics (e.g. to continue a V1.13 run consistently).
 	* Vectorized all per-grid-point loops with NumPy array operations: same 3-point stencils, boundary conditions and order of operations. Agrees with V1.13 to ~1e-13 relative (rounding) on every variable, checked step by step from a randomly perturbed state, with and without the semi-implicit operator, resistivity, gravity and viscosity, through all shear-flow phases.
