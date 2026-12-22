@@ -18,16 +18,28 @@ transparent (the field lines are drawn over it, alike on both sides of it):
 Field lines. A field line lies on a surface psi = const, so its projection on the x-y plane is
 a contour of psi; its z-coordinate follows from dr/dtau = B along the line:
         dz = Bz (Bx dx + By dy) / (Bx^2 + By^2).
-The system does not depend on z, so each line has copies at every z. Only one is drawn: the one
-whose apex (on x = 0) lies in the plane z = 0. In an ideal evolution this is the line that lay
-in the plane z = 0 at t = 0: the shear flow is odd in x, so its footpoints moved to z = +D at
-x0 and z = -D at -x0. Each line is labelled by its footpoint x0 at t = 0: the footpoints are
-line-tied (vx = vy = 0 and psi fixed on the bottom boundary), so psi = psi(x0, y=0) for all t.
+The system does not depend on z, so each line has copies at every z. The lines drawn are those
+rooted in the plasma that lay at (x0, 0, 0) and (-x0, 0, 0) at t = 0: the footpoints are line-tied
+(vx = vy = 0 and psi fixed on the bottom boundary), so that plasma is now at (+-x0, 0, +-D) with
+D = shear * x0 * exp((1 - x0^2)/2), the displacement by the shear flow (odd in x), and psi there is
+psi(x0, y=0) for all t. Let Z be half the z-extent of the line (the integral above along half of it).
+  - Not reconnected (|Z - D| <= --recon-tol * D): the line still joins (x0, 0, D) and (-x0, 0, -D),
+    the line that lay in the plane z = 0 at t = 0; it is drawn with its apex (on x = 0) at z = 0 and
+    z scaled by D/Z, which puts both footpoints exactly on the red curve (this removes the numerical
+    drift of Z, ~1%, and the slow resistive slippage of the outermost lines, up to ~16% late in the
+    run with eta = 1e-3).
+  - Reconnected: the line from (x0, 0, D) now ends at (-x0, 0, D - 2Z), and the one from
+    (-x0, 0, -D) at (x0, 0, -D + 2Z): both are drawn (in --recon-color if given). After reconnection
+    under an X-point they are short, much less sheared loops.
+  - Lines whose flux psi(x0, 0) is within --xpoint-band of that of an X-point on the axis are
+    skipped: they run along the separatrix, where B_p ~ 0, and wind far along z.
+  - The flux rope (the island around the O-point on the axis enclosing the most flux, once that is
+    more than --xpoint-band) is drawn as helices on --rope-levels nested closed contours: each turn
+    advances z by twice the integral over the contour's half in x >= 0; --rope-turns turns are
+    drawn, centred on z = 0.
+Without the record's shear (no .json and no --shear) the lines are drawn with their apex at z = 0.
 
-As a check, the traced footpoint z is compared with the displacement of the bottom boundary,
-D = shear * x0 * exp((1 - x0^2)/2), when the record's shear is known (from its .json, or
---shear). They agree while the evolution is ideal; resistive reconnection changes which
-footpoints a field line connects, and then they need not. The red curve on the bottom
+As a check, Z is compared with D for every line. The red curve on the bottom
 boundary (the x-z plane) is this shear profile z = D(x); the black lines are the coordinate axes.
 The grey lines on the bottom boundary are carried by the same flow: the lines that lay at z = z0 at
 t = 0 are now at z0 + D(x).
@@ -138,6 +150,90 @@ class FieldLineTracer:
         return [right, right*[-1., 1., -1.]], right[-1,2]
 
 
+    def anchored(self, x0, shear, recon_tol):
+        # The field lines rooted in the plasma that lay at (+-x0, 0, 0) at t = 0 (see the docstring).
+        # Returns (pieces, status, Z, D); pieces is None (and status the reason) if there is no line.
+        pieces, Z = self.trace(x0, shear)
+        if pieces is None:
+            return None, Z, None, None
+        if shear is None:
+            return pieces, "apex at z = 0 (no shear known)", Z, None
+        D = footpoint_shift(x0, shear)
+        if len(pieces) == 2:                    # leaves the domain: already anchored at +-D
+            return pieces, "open", Z, D
+        p = pieces[0]
+        if abs(Z - D) <= recon_tol*abs(D) + 1e-9:
+            q = p.copy()
+            if Z != 0.:
+                q[:,2] *= D/Z
+            return [q], "ideal", Z, D
+        a, b = p.copy(), p.copy()
+        a[:,2] += D - Z                         # from (x0, 0, D) to (-x0, 0, D - 2Z)
+        b[:,2] -= D - Z                         # from (-x0, 0, -D) to (x0, 0, -D + 2Z)
+        return [a, b], "reconnected", Z, D
+
+    def closed_contour(self, level, y_inside):
+        # The contour of psi = level that runs from the axis x = 0 back to it around y_inside (the half
+        # in x >= 0 of a closed contour around an O-point on the axis), or None.
+        best = None
+        for line in self.contours.lines(level):
+            if abs(line[0,0] - self.xx[0]) < self.tol and abs(line[-1,0] - self.xx[0]) < self.tol:
+                lo, hi = sorted((line[0,1], line[-1,1]))
+                if lo < y_inside < hi and (best is None or hi - lo < best[0]):
+                    best = (hi - lo, line)
+        return None if best is None else best[1]
+
+    def dz(self, line):
+        # z-increments along a contour: dz = Bz (B_p . dr)/|B_p|^2, B at the segment midpoints.
+        mid = 0.5*(line[1:] + line[:-1])
+        dr  = np.diff(line, axis=0)
+        bx, by, bz = self.B(mid).T
+        return bz*(bx*dr[:,0] + by*dr[:,1])/(bx**2 + by**2)
+
+
+def axis_nulls(psi_axis, yy):
+    # X-points (local minima of psi along the axis x = 0) and O-points (local maxima): (index, y, psi).
+    d = np.diff(psi_axis)
+    X = [(k, yy[k], psi_axis[k]) for k in range(1, len(psi_axis)-1) if d[k-1] < 0 < d[k]]
+    O = [(k, yy[k], psi_axis[k]) for k in range(1, len(psi_axis)-1) if d[k-1] > 0 > d[k]]
+    return X, O
+
+
+def flux_rope_lines(tracer, X, O, nlevels, turns, min_depth):
+    # Helical field lines on nested closed contours of the flux rope: the island around the O-point
+    # that encloses the most flux (psi_O - psi of its separatrix, the higher of the X-points next to
+    # it on the axis). Returns ([(n,3) arrays], [(level, pitch)], (y_O, psi_O, psi_sep)) or empty.
+    best = None
+    for kO, yO, pO in O:
+        below = [pX for kX, yX, pX in X if kX < kO]
+        above = [pX for kX, yX, pX in X if kX > kO]
+        if not below:
+            continue
+        sep = max(below[-1], above[0]) if above else below[-1]
+        if best is None or pO - sep > best[2] - best[3]:
+            best = (yO, kO, pO, sep)
+    if best is None or best[2] - best[3] < min_depth:
+        return [], [], None
+    yO, kO, pO, sep = best
+    helices, info = [], []
+    for f in np.linspace(0., 1., nlevels + 2)[1:-1]:
+        level = sep + f*(pO - sep)
+        line = tracer.closed_contour(level, yO)
+        if line is None:
+            continue
+        zr = np.concatenate(([0.], np.cumsum(tracer.dz(line))))
+        right = np.column_stack((line, zr))
+        # The left half is the mirror of the right one about its last point on the axis:
+        # (x, y, z) -> (-x, y, 2 z_end - z), traversed back; one turn advances z by P = 2 z_end.
+        left = right[::-1]*[-1., 1., -1.] + [0., 0., 2.*zr[-1]]
+        turn, P = np.concatenate((right, left[1:])), 2.*zr[-1]
+        helix = np.concatenate([turn[:-1] + [0., 0., k*P] for k in range(turns)] + [turn[-1:] + [0., 0., (turns-1)*P]])
+        helix[:,2] -= 0.5*turns*P
+        helices.append(helix)
+        info.append((level, P))
+    return helices, info, (yO, pO, sep)
+
+
 def mirror(f, parity):
     # f(x >= 0, y) -> f on -x..x, using its parity in x (+1 even, -1 odd).
     return np.concatenate((parity*f[::-1], f[1:]), axis=0)
@@ -224,12 +320,13 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
         zs[np.abs(zs) > zlim] = np.nan
         floor_curve(xs, zs, color=args.shear_color, lw=2.0, zorder=3.4)
 
-    for p in lines:
+    for p, kind in lines:
+        color = {"recon": args.recon_color or "k", "rope": args.rope_color}.get(kind, "k")
         q = clip(p, xlim, ylim, zlim)
-        ax.plot(q[:,0], q[:,2], q[:,1], color="k", lw=args.lw, zorder=4)
+        ax.plot(q[:,0], q[:,2], q[:,1], color=color, lw=args.lw, zorder=4)
         for f in (p[0], p[-1]):                 # footpoints on the bottom boundary
             if f[1] < 1e-9 and abs(f[0]) <= xlim and abs(f[2]) <= zlim:
-                ax.scatter([f[0]], [f[2]], [0.], color="k", s=8, depthshade=False, zorder=4.1)
+                ax.scatter([f[0]], [f[2]], [0.], color=color, s=8, depthshade=False, zorder=4.1)
 
     ax.set_box_aspect((2*xlim, 2*zlim, ylim), zoom=args.zoom)
     ax.view_init(elev=view[0], azim=view[1])
@@ -246,18 +343,32 @@ def plot_record(path, args):
     ref_path = args.ref or find_reference(path)
     _, _, ref, ref_meta = load_state(ref_path, args.grid_dir)
 
-    # Field lines.
+    # Field lines rooted at the t = 0 footpoints (skipping those along a separatrix), and the flux rope.
     tracer = FieldLineTracer(xx, yy, state)
-    lines = []
-    report = []
+    X, O = axis_nulls(state[0,:,iPSI], yy)
+    band = args.xpoint_band*state[0,0,iPSI]
+    lines, report = [], []
     for x0 in args.feet:
-        pieces, zfoot = tracer.trace(x0, shear)
-        if pieces is None:
-            print("  x0=%g skipped: %s" % (x0, zfoot))
+        psi0 = np.interp(x0, xx, state[:,0,iPSI])
+        near = [yX for kX, yX, pX in X if abs(psi0 - pX) < band]
+        if near:
+            report.append("  x0=%-5g skipped: its flux is within %.3g of the X-point at y = %.2f" % (x0, band, near[0]))
             continue
-        lines += pieces
+        pieces, status, Z, D = tracer.anchored(x0, shear, args.recon_tol)
+        if pieces is None:
+            report.append("  x0=%-5g skipped: %s" % (x0, status))
+            continue
+        lines += [(p, "recon" if status == "reconnected" else "line") for p in pieces]
         top = max(np.max(p[:,1]) for p in pieces)
-        report.append((x0, top, zfoot, None if shear is None else footpoint_shift(x0, shear)))
+        line = "  x0=%-5g %-12s top y = %6.2f%s   half z-extent Z = %+.4f" % (x0, status, top, "" if top <= args.ymax else " (cut)", Z)
+        if D is not None:
+            line += "   footpoint displacement D = %+.4f   (Z/D - 1 = %+.0f%%)" % (D, 100*(Z/D - 1) if D else 0.)
+        report.append(line)
+    helices, rope_info, rope = flux_rope_lines(tracer, X, O, args.rope_levels, args.rope_turns, band)
+    lines += [(h, "rope") for h in helices]
+    if rope:
+        report.append("  flux rope: O-point at y = %.2f (psi %.4f, separatrix %.4f); helices at psi = %s, z per turn = %s"
+                      % (rope[0], rope[1], rope[2], ", ".join("%.4f" % l for l, P in rope_info), ", ".join("%.2f" % P for l, P in rope_info)))
 
     # The plane z = 0, on the grid nodes inside the window (|x| <= xmax, y <= ymax).
     ix = np.searchsorted(xx, args.xmax, side="right")
@@ -279,7 +390,7 @@ def plot_record(path, args):
 
     zmax = args.zmax
     if zmax is None:
-        zs = np.concatenate([clip(p, xlim, ylim, np.inf)[:,2] for p in lines] or [[0.]])
+        zs = np.concatenate([clip(p, xlim, ylim, np.inf)[:,2] for p, kind in lines if kind != "rope"] or [[0.]])
         zs = np.abs(zs[np.isfinite(zs)])
         if shear is not None:                   # and the shear profile
             zs = np.append(zs, np.abs(footpoint_shift(np.linspace(-xlim, xlim, 401), shear)))
@@ -324,11 +435,7 @@ def plot_record(path, args):
     plt.close(fig)
 
     print("%s -> %s   (--zmax %.4g --drho-max %.4g --jmax %.4g)" % (name, out, zmax, dmax, jmax))
-    for x0, top, zfoot, D in report:
-        line = "  x0=%-5g top y = %6.2f%s   footpoint z = %+.4f" % (x0, top, "" if top <= ylim else " (cut)", zfoot)
-        if D is not None:
-            line += "   boundary displacement D = %+.4f   (diff %+.1e)" % (D, zfoot - D)
-        print(line)
+    print("\n".join(report))
 
 
 def main():
@@ -339,7 +446,15 @@ def main():
     ap.add_argument("--outdir", help="where to write <record>.png (default: each record's directory)")
     ap.add_argument("--feet", type=float, nargs="+", default=[0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2, 1.6, 2.0, 2.4, 2.8],
                     help="t=0 footpoints x0 > 0 of the field lines drawn (default: %(default)s)")
-    ap.add_argument("--shear", type=float, help="shear of the record, if it has no .json (only used for the footpoint check)")
+    ap.add_argument("--shear", type=float, help="shear of the record, if it has no .json (needed to anchor the lines at their footpoints)")
+    ap.add_argument("--recon-tol", type=float, default=0.3,
+                    help="a line counts as reconnected when |Z - D| > recon_tol*D (default: %(default)s)")
+    ap.add_argument("--recon-color", help="colour of the reconnected lines (default: as the others)")
+    ap.add_argument("--xpoint-band", type=float, default=0.005,
+                    help="skip lines whose flux is within this fraction of psi(0,0) of an X-point's (default: %(default)s)")
+    ap.add_argument("--rope-levels", type=int, default=3, help="number of helical field lines drawn in the flux rope (0: none; default: %(default)s)")
+    ap.add_argument("--rope-turns", type=int, default=2, help="turns drawn of each flux-rope line (default: %(default)s)")
+    ap.add_argument("--rope-color", default="k", help="colour of the flux-rope lines (default: %(default)s)")
     ap.add_argument("--xmax", type=float, default=5.0, help="plot |x| <= xmax (default: %(default)s)")
     ap.add_argument("--ymax", type=float, default=12.0, help="plot 0 <= y <= ymax (default: %(default)s)")
     ap.add_argument("--zmax", type=float, help="plot |z| <= zmax (default: fit the field lines)")
