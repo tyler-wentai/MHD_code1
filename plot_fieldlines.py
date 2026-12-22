@@ -11,7 +11,8 @@ axis of the figure is y; the x-y plane is the vertical plane z = 0.
 
 The plane. Only where the change is significant is the plane coloured; elsewhere it is left
 transparent (the field lines are drawn over it, alike on both sides of it):
-  left:  (rho - rho_ref)/rho_ref, drawn where its magnitude is above --rho-margin (default 0.05);
+  left:  (rho - rho_ref)/rho_ref, drawn where its magnitude is above --rho-margin (default 0.05),
+         or with --rho-sign positive (negative) only where it is above +margin (below -margin);
   right: |J - J_ref|, drawn where it is above --j-margin (default 1). This is not divided by
          J_ref: the initial field is potential, so J_ref is ~0.
 
@@ -264,11 +265,11 @@ def clip(p, xlim, ylim, zlim):
     return p
 
 
-def plane_patches(X, Y, F, norm, cmap, threshold):
+def plane_patches(X, Y, F, norm, cmap, threshold, sign="both"):
     # The quads of the plane z = 0 whose value (mean of the 4 corners) has magnitude > threshold,
     # as a Poly3DCollection in the axes' (x, z, y) order. None if no quad qualifies.
     Fq = 0.25*(F[:-1,:-1] + F[1:,:-1] + F[:-1,1:] + F[1:,1:])
-    keep = np.abs(Fq) > threshold
+    keep = {"both": np.abs(Fq), "positive": Fq, "negative": -Fq}[sign] > threshold
     if not keep.any():
         return None
     corners = [(slice(None,-1), slice(None,-1)), (slice(1,None), slice(None,-1)),
@@ -278,7 +279,7 @@ def plane_patches(X, Y, F, norm, cmap, threshold):
     return Poly3DCollection(verts, facecolors=cmap(norm(Fq[keep])), edgecolors="none", linewidths=0, antialiased=False)
 
 
-def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args):
+def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both"):
     xlim, ylim, zlim = box
     side = np.sign(np.sin(np.radians(view[1]))) or 1.0   # sign of z on the viewer's side of z = 0
 
@@ -317,7 +318,7 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
                             facecolors=[(1., 1., 1., args.tint_alpha)], edgecolors="none")
     tint.set_zorder(2)
     ax.add_collection3d(tint)
-    patches = plane_patches(X, Y, F, norm, cmap, threshold)
+    patches = plane_patches(X, Y, F, norm, cmap, threshold, sign)
     if patches is not None:
         patches.set_zorder(2.5)
         ax.add_collection3d(patches)
@@ -431,8 +432,9 @@ def plot_record(path, args):
     box, view = (xlim, ylim, zmax), (args.elev, args.azim)
     rlabel = r"$(\rho - \rho_{\rm ref})/\rho_{\rm ref}$"
     ax1 = fig.add_subplot(1, 2, 1, projection="3d", computed_zorder=False)
+    where = {"both": "$|\\cdot| > %g$", "positive": "$> %g$", "negative": "$< -%g$"}[args.rho_sign] % args.rho_margin
     draw_panel(ax1, X, Y, drho, rho_norm, plt.get_cmap("RdBu_r"), args.rho_margin, lines, shear, box, view,
-               "%s at $z=0$  (drawn where $|\\cdot| > %g$)" % (rlabel, args.rho_margin), fig, args)
+               "%s at $z=0$  (drawn where %s)" % (rlabel, where), fig, args, sign=args.rho_sign)
     ax2 = fig.add_subplot(1, 2, 2, projection="3d", computed_zorder=False)
     draw_panel(ax2, X, Y, jfield, j_norm, j_cmap, args.j_margin, lines, shear, box, view,
                "%s at $z=0$  (drawn where $|\\cdot| > %g$)" % (jlabel, args.j_margin), fig, args)
@@ -477,6 +479,9 @@ def main():
     ap.add_argument("--xmax", type=float, default=5.0, help="plot |x| <= xmax (default: %(default)s)")
     ap.add_argument("--ymax", type=float, default=12.0, help="plot 0 <= y <= ymax (default: %(default)s)")
     ap.add_argument("--zmax", type=float, help="plot |z| <= zmax (default: fit the field lines)")
+    ap.add_argument("--rho-sign", choices=["both", "positive", "negative"], default="both",
+                    help="draw the density change where its magnitude exceeds --rho-margin (both), or only where it is "
+                         "above +margin (positive: e.g. the dense plasmoid) or below -margin (negative) (default: %(default)s)")
     ap.add_argument("--rho-margin", type=float, default=0.05,
                     help="draw the density change only where |rho - rho_ref|/rho_ref > this (default: %(default)s)")
     ap.add_argument("--j-margin", type=float, default=1.0,
