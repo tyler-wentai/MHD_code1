@@ -1,6 +1,9 @@
-"""Snapshot of a recorded state of MHD_codeV1.14: the sheared magnetic field lines in 3D, over
-the x-y plane at z = 0 coloured by the change of the mass density (left) and of the current
-density (right) since a reference record (by default the run's step-1 record, <run>_n1).
+"""Snapshot of a recorded state of MHD_codeV1.14. Left: the sheared magnetic field lines in 3D, over
+the x-y plane at z = 0 coloured by the change of the mass density since a reference record (by
+default the run's step-1 record, <run>_n1). Right: the current density Jz (colour) and the field
+lines projected on the x-y plane (contours of psi) in 2D, on the same window |x| <= --xmax,
+0 <= y <= --ymax; or, with --jpanel 3d, the 3D view again over the plane coloured by the change of
+the current density.
 
     python plot_fieldlines.py V1.14_n30001                     # writes V1.14_n30001.png
     python plot_fieldlines.py V1.14_n*[0-9] --outdir frames    # one frame per record
@@ -13,8 +16,16 @@ The plane. Only where the change is significant is the plane coloured; elsewhere
 transparent (the field lines are drawn over it, alike on both sides of it):
   left:  (rho - rho_ref)/rho_ref, drawn where its magnitude is above --rho-margin (default 0.05),
          or with --rho-sign positive (negative) only where it is above +margin (below -margin);
-  right: |J - J_ref|, drawn where it is above --j-margin (default 1). This is not divided by
-         J_ref: the initial field is potential, so J_ref is ~0.
+  right (--jpanel 3d): |J - J_ref|, drawn where it is above --j-margin (default 1). This is not
+         divided by J_ref: the initial field is potential, so J_ref is ~0.
+With --rho-sign positive (negative) the density colorbar shows only the drawn range, +margin..max
+(-max..-margin).
+
+The 2D panel (default --jpanel 2d) is the view of plot_jz_psi.py: Jz on a fixed colour range
+--jz-min..0, and --psi-levels contours of psi at evenly spaced values between its values on the
+bottom boundary at x = --psi-span and at the origin. psi is fixed there, so each contour is the field
+line through a fixed footpoint (the defaults give the same contours as plot_jz_psi.py). The MHD code
+does not compute Jz on the bottom row (except at the origin); the row above is shown there.
 
 Field lines. A field line lies on a surface psi = const, so its projection on the x-y plane is
 a contour of psi; its z-coordinate follows from dr/dtau = B along the line:
@@ -46,7 +57,7 @@ The grey lines on the bottom boundary are carried by the same flow: the lines th
 t = 0 are now at z0 + D(x).
 
 For movie frames, fix the scales so they do not change from frame to frame: --zmax, --drho-max
-and --jmax (each frame prints the values it used).
+and (with --jpanel 3d) --jmax (each frame prints the values it used).
 """
 import argparse
 import json
@@ -59,6 +70,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import colors
 from matplotlib.cm import ScalarMappable
+from matplotlib.colorbar import Colorbar
+from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import contourpy
 from scipy.interpolate import RegularGridInterpolator
@@ -279,7 +292,7 @@ def plane_patches(X, Y, F, norm, cmap, threshold, sign="both"):
     return Poly3DCollection(verts, facecolors=cmap(norm(Fq[keep])), edgecolors="none", linewidths=0, antialiased=False)
 
 
-def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both"):
+def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both", cbrange=None):
     xlim, ylim, zlim = box
     side = np.sign(np.sin(np.radians(view[1]))) or 1.0   # sign of z on the viewer's side of z = 0
 
@@ -352,7 +365,33 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
     ax.set_ylabel(r"$z$")
     ax.set_zticks([])                           # no axis for the height y: no ticks, label or line
     ax.zaxis.line.set_visible(False)
-    fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6, pad=0.07, label=cblabel)
+    # cbrange: show only this part of the colour scale (the values drawn).
+    kw = {} if cbrange is None else {"boundaries": np.linspace(cbrange[0], cbrange[1], 257)}
+    cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6, pad=0.07, label=cblabel, **kw)
+    if cbrange is not None:                     # round ticks, and the cutoff
+        lo, hi = cbrange
+        ticks = [t for t in MaxNLocator(5).tick_values(lo, hi) if lo + 0.05*(hi - lo) < t <= hi + 1e-9*(hi - lo)]
+        edge = lo if lo > 0 else hi
+        cb.set_ticks(sorted(ticks + [edge]))
+
+
+def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args):
+    # The 2D panel: Jz and the contours of psi on the window, x < 0 filled in by symmetry (both even in x).
+    psi, jz = state[:,:,iPSI], state[:,:,iJZ].copy()
+    jz[1:,0] = jz[1:,1]                         # not computed on the bottom row (except at the origin)
+    lo = np.interp(args.psi_span, xx, psi[:,0])
+    levels = np.linspace(lo, psi[0,0], args.psi_levels + 2)[1:-1]
+    x = mirror(xw, -1.)
+    norm = colors.Normalize(args.jz_min, 0.)
+    cmap = plt.get_cmap(args.jcmap).reversed()  # Jz < 0: the strongest current at the colormap's dark end
+    pc = ax.pcolormesh(x, yw, mirror(win(jz), +1.).T, cmap=cmap, norm=norm, shading="gouraud", rasterized=True)
+    ax.contour(x, yw, mirror(win(psi), +1.).T, levels=levels, colors="k", linewidths=0.5)
+    ax.set_xlim(x[0], x[-1])
+    ax.set_ylim(yw[0], yw[-1])
+    ax.set_aspect("equal")
+    ax.set_xlabel(r"$x$")
+    ax.set_ylabel(r"$y$")
+    Colorbar(cax, pc, extend="min", label=r"$J_z$  (contours: $\psi$)")
 
 
 def plot_record(path, args):
@@ -400,6 +439,7 @@ def plot_record(path, args):
     drho = mirror((rho - rho_ref)/rho_ref, +1.)
 
     J, J_ref = win(state[:,:,iJX:iJZ+1]), win(ref[:,:,iJX:iJZ+1])
+    # (J is used by the 3D J panel only.)
     J[:,0,2], J_ref[:,0,2] = J[:,1,2], J_ref[:,1,2]     # the MHD code does not compute jz on the bottom row
     dJ = J - J_ref
     if args.jcomp == "mag":
@@ -431,13 +471,25 @@ def plot_record(path, args):
     fig = plt.figure(figsize=(16.0, 7.2))
     box, view = (xlim, ylim, zmax), (args.elev, args.azim)
     rlabel = r"$(\rho - \rho_{\rm ref})/\rho_{\rm ref}$"
-    ax1 = fig.add_subplot(1, 2, 1, projection="3d", computed_zorder=False)
     where = {"both": "$|\\cdot| > %g$", "positive": "$> %g$", "negative": "$< -%g$"}[args.rho_sign] % args.rho_margin
+    cbrange = {"both": None, "positive": (args.rho_margin, dmax), "negative": (-dmax, -args.rho_margin)}[args.rho_sign]
+    if args.jpanel == "3d":
+        ax1 = fig.add_subplot(1, 2, 1, projection="3d", computed_zorder=False)
+    else:
+        ax1 = fig.add_axes([0.0, 0.0, 0.56, 0.93], projection="3d", computed_zorder=False)
     draw_panel(ax1, X, Y, drho, rho_norm, plt.get_cmap("RdBu_r"), args.rho_margin, lines, shear, box, view,
-               "%s at $z=0$  (drawn where %s)" % (rlabel, where), fig, args, sign=args.rho_sign)
-    ax2 = fig.add_subplot(1, 2, 2, projection="3d", computed_zorder=False)
-    draw_panel(ax2, X, Y, jfield, j_norm, j_cmap, args.j_margin, lines, shear, box, view,
-               "%s at $z=0$  (drawn where $|\\cdot| > %g$)" % (jlabel, args.j_margin), fig, args)
+               "%s at $z=0$  (drawn where %s)" % (rlabel, where), fig, args, sign=args.rho_sign, cbrange=cbrange)
+    if args.jpanel == "3d":
+        ax2 = fig.add_subplot(1, 2, 2, projection="3d", computed_zorder=False)
+        draw_panel(ax2, X, Y, jfield, j_norm, j_cmap, args.j_margin, lines, shear, box, view,
+                   "%s at $z=0$  (drawn where $|\\cdot| > %g$)" % (jlabel, args.j_margin), fig, args)
+    else:
+        # The 2D panel at the height of the 3D box, its colorbar to its right.
+        h = 0.77
+        w = h*fig.get_figheight()/fig.get_figwidth()*(2*xlim)/ylim
+        ax2 = fig.add_axes([0.60, 0.08, w, h])
+        cax = fig.add_axes([0.60 + w + 0.025, 0.08 + 0.1*h, 0.012, 0.8*h])
+        draw_jz_psi(ax2, cax, xx, yy, state, win, xw, yw, args)
 
     name = os.path.basename(path)
     title = name + ("" if shear is None else "   shear = %.4f" % shear)
@@ -447,7 +499,8 @@ def plot_record(path, args):
     if ref_meta:
         title += " (t = %.3g)" % ref_meta["timeSIM"]
     fig.suptitle(title, fontsize=14, y=0.985)
-    fig.subplots_adjust(left=0.0, right=0.97, bottom=0.0, top=0.93, wspace=0.05)
+    if args.jpanel == "3d":
+        fig.subplots_adjust(left=0.0, right=0.97, bottom=0.0, top=0.93, wspace=0.05)
 
     outdir = args.outdir or os.path.dirname(os.path.abspath(path))
     os.makedirs(outdir, exist_ok=True)
@@ -455,7 +508,7 @@ def plot_record(path, args):
     fig.savefig(out, dpi=args.dpi)
     plt.close(fig)
 
-    print("%s -> %s   (--zmax %.4g --drho-max %.4g --jmax %.4g)" % (name, out, zmax, dmax, jmax))
+    print("%s -> %s   (--zmax %.4g --drho-max %.4g%s)" % (name, out, zmax, dmax, " --jmax %.4g" % jmax if args.jpanel == "3d" else ""))
     print("\n".join(report))
 
 
@@ -484,11 +537,17 @@ def main():
                          "above +margin (positive: e.g. the dense plasmoid) or below -margin (negative) (default: %(default)s)")
     ap.add_argument("--rho-margin", type=float, default=0.05,
                     help="draw the density change only where |rho - rho_ref|/rho_ref > this (default: %(default)s)")
+    ap.add_argument("--jpanel", choices=["2d", "3d"], default="2d",
+                    help="right panel: Jz and the psi contours in 2D, or the 3D view over the change of J (default: %(default)s)")
+    ap.add_argument("--jz-min", type=float, default=-12.0, help="2D panel: colour range of Jz, jz_min..0 (default: %(default)s)")
+    ap.add_argument("--psi-levels", type=int, default=60, help="2D panel: number of psi contours (default: %(default)s)")
+    ap.add_argument("--psi-span", type=float, default=12.0,
+                    help="2D panel: the psi contours span psi(x, 0) for 0 < x < psi_span (default: %(default)s)")
     ap.add_argument("--j-margin", type=float, default=1.0,
                     help="draw the current change only where |J - J_ref| > this (default: %(default)s)")
     ap.add_argument("--drho-max", type=float, help="density change colour range: -max..max (default: this frame's max)")
     ap.add_argument("--jmax", type=float, help="colour range of |J - J_ref|: 0..jmax, or -jmax..jmax for a component (default: this frame's max)")
-    ap.add_argument("--jcmap", default="YlOrBr", help="colormap of |J - J_ref| (default: %(default)s)")
+    ap.add_argument("--jcmap", default="YlOrBr", help="colormap of |J - J_ref|, or (reversed) of Jz in the 2D panel (default: %(default)s)")
     ap.add_argument("--jcomp", choices=["mag", "x", "y", "z"], default="mag",
                     help="|J - J_ref|, or the change of one component (default: %(default)s)")
     ap.add_argument("--elev", type=float, default=22.0, help="view elevation in degrees (default: %(default)s)")
