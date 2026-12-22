@@ -35,6 +35,7 @@ nstep_end   = 85001             # the run stops once nstep reaches nstep_end
 
 recEVERY    = 300               # record the state at steps 1, 1+recEVERY, 1+2*recEVERY, ... and at the last step
 printEVERY  = 50                # print a status line every printEVERY steps
+wallMAX     = 0.                # stop after this many hours of wall-clock time, keeping the final state (0: no limit)
 plotLOG     = False             # also save a diagnostic plot with every record
 showINITPLOTS = False           # show the grid and initial-state plots at startup (the run waits until closed)
 
@@ -218,7 +219,8 @@ def main():
     else:
         print("resistivity: eta = 0 until t = %g, then rising linearly to %g at t = %g"
               %(tRESI, resiCOEF, tRESI + tRESIRAMP))
-    print("Steps %i -> %i from sim time %.5f, shear %.5f\n" %(nstep, nstep_end, timeSIM, shearMAX))
+    print("Steps %i -> %i from sim time %.5f, shear %.5f%s\n" %(nstep, nstep_end, timeSIM, shearMAX,
+          ", or until %g h of wall-clock time" %wallMAX if wallMAX > 0 else ""))
     for name, coef in (("resistivity", resiCOEF), ("mass diffusion", rhoDIFF)):
         if (diffusion_substeps(coef, dt) > 1):
             print("%s: %i explicit substeps per step (coef*dt/dx_min^2 = %.2f)" %(name, diffusion_substeps(coef, dt), coef*dt/dx_min**2))
@@ -234,6 +236,7 @@ def main():
 
         lastREC = nstep
         tWALL, nWALL = time.time(), 0
+        tSTART = time.time()
 
         # Main Loop -------------------
         while (nstep < nstep_end):
@@ -264,6 +267,10 @@ def main():
                     f.flush()
                 if (plotLOG==True):
                     diagnostic_plotter(cfl)
+
+            if (wallMAX > 0 and time.time() - tSTART > 3600.*wallMAX):
+                print("Wall-clock limit of %g h reached at step %i, sim time %.5f: stopping." %(wallMAX, nstep, timeSIM))
+                break
 
         # End Main Loop ---------------
 
@@ -1117,7 +1124,10 @@ def res_laplacian(f, bottomLOG):
     if (bottomLOG==True):
         lap[0,0]    = dfdxc(2,0,f[1,0],f[0,0],f[1,0]) + dfdyp(2,0,f[0,2],f[0,1],f[0,0])
         lap[I,0]    = DxI(f[:,0],2) + dfdyp(2,0,f[I,2],f[I,1],f[I,0])
-        lap[iR,0]   = dfdxm(2,iR,f[iR,0],f[iR-1,0],f[iR-2,0]) + dfdyp(2,0,f[iR,2],f[iR,1],f[iR,0])
+        # outer corner: mirror (zero-gradient) stencils. One-sided second derivatives in both x and y
+        # here amplify the corner value at the rate eta/dy^2 (unstable for explicit diffusion).
+        lap[iR,0]   = (2.*(f[iR-1,0]-f[iR,0])/(xx[iR]-xx[iR-1])**2
+                       + 2.*(f[iR,1]-f[iR,0])/(yy[1]-yy[0])**2)
     return lap
 
 
