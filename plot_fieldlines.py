@@ -73,6 +73,7 @@ import itertools
 import json
 import os
 import re
+from types import SimpleNamespace
 
 import numpy as np
 import matplotlib
@@ -246,10 +247,10 @@ def axis_nulls(psi_axis, yy):
     return X, O
 
 
-def flux_rope_lines(tracer, X, O, nlevels, turns, min_depth):
-    # Helical field lines on nested closed contours of the flux rope: the island around the O-point
-    # that encloses the most flux (psi_O - psi of its separatrix, the higher of the X-points next to
-    # it on the axis). Returns ([(n,3) arrays], [(level, pitch)], (y_O, psi_O, psi_sep)) or empty.
+def rope_island(X, O, min_depth):
+    # The flux rope: the island around the O-point that encloses the most flux (psi_O - psi of its
+    # separatrix, the higher of the X-points next to it on the axis), if that is at least min_depth.
+    # Returns (y_O, index of the O-point on the axis, psi_O, psi_sep) or None.
     best = None
     for kO, yO, pO in O:
         below = [pX for kX, yX, pX in X if kX < kO]
@@ -260,6 +261,15 @@ def flux_rope_lines(tracer, X, O, nlevels, turns, min_depth):
         if best is None or pO - sep > best[2] - best[3]:
             best = (yO, kO, pO, sep)
     if best is None or best[2] - best[3] < min_depth:
+        return None
+    return best
+
+
+def flux_rope_lines(tracer, X, O, nlevels, turns, min_depth):
+    # Helical field lines on nested closed contours of the flux rope (rope_island).
+    # Returns ([(n,3) arrays], [(level, pitch)], (y_O, psi_O, psi_sep)) or empty.
+    best = rope_island(X, O, min_depth)
+    if best is None:
         return [], [], None
     yO, kO, pO, sep = best
     helices, info = [], []
@@ -366,7 +376,7 @@ def place_3d(fig, ax, rect):
 
 
 def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both", cbrange=None, log=False,
-               cax=None):
+               cax=None, orientation="vertical"):
     xlim, ylim, zlim = box
     side = np.sign(np.sin(np.radians(view[1]))) or 1.0   # sign of z on the viewer's side of z = 0
 
@@ -449,7 +459,7 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
         b = np.linspace(lo, hi, 257) if not log else np.sign(lo)*np.geomspace(abs(lo), abs(hi), 257)
         kw = {"boundaries": np.sort(b)}
     if cax is not None:
-        cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, label=cblabel, **kw)
+        cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, label=cblabel, orientation=orientation, **kw)
     else:
         cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6, pad=0.07, label=cblabel, **kw)
     if cbrange is not None:                     # round ticks, and the cutoff
@@ -498,21 +508,22 @@ def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X, ban
     return kinds
 
 
-def plot_record(path, args):
+def frame_data(path, args):
+    # What a frame shows, before any drawing: the record; its field lines, rooted at the t = 0 footpoints
+    # (skipping those along a separatrix), and flux rope; the window on the plane z = 0 with the density
+    # change on it and its colour scale; the current change (for the 3D J panel); a report of the lines.
     xx, yy, state, meta = load_state(path, args.grid_dir)
     shear = args.shear if args.shear is not None else (meta["shearMAX"] if meta else None)
     ref_path = args.ref or find_reference(path)
     _, _, ref, ref_meta = load_state(ref_path, args.grid_dir)
 
-    # Field lines rooted at the t = 0 footpoints (skipping those along a separatrix), and the flux rope.
     tracer = FieldLineTracer(xx, yy, state)
-    X, O = axis_nulls(state[0,:,iPSI], yy)
-    X_nulls = X
+    X_nulls, O = axis_nulls(state[0,:,iPSI], yy)
     band = args.xpoint_band*state[0,0,iPSI]
     lines, report = [], []
     for x0 in args.feet:
         psi0 = np.interp(x0, xx, state[:,0,iPSI])
-        near = [yX for kX, yX, pX in X if abs(psi0 - pX) < band]
+        near = [yX for kX, yX, pX in X_nulls if abs(psi0 - pX) < band]
         if near:
             report.append("  x0=%-5g skipped: its flux is within %.3g of the X-point at y = %.2f" % (x0, band, near[0]))
             continue
@@ -526,7 +537,7 @@ def plot_record(path, args):
         if D is not None:
             line += "   footpoint displacement D = %+.4f   (Z/D - 1 = %+.0f%%)" % (D, 100*(Z/D - 1) if D else 0.)
         report.append(line)
-    helices, rope_info, rope = flux_rope_lines(tracer, X, O, args.rope_levels, args.rope_turns, band)
+    helices, rope_info, rope = flux_rope_lines(tracer, X_nulls, O, args.rope_levels, args.rope_turns, band)
     lines += [(h, "rope") for h in helices]
     if rope:
         report.append("  flux rope: O-point at y = %.2f (psi %.4f, separatrix %.4f); helices at psi = %s, z per turn = %s"
@@ -575,12 +586,31 @@ def plot_record(path, args):
         j_norm, j_cmap = colors.Normalize(-jmax, jmax), plt.get_cmap("PuOr_r")
         jlabel = r"$J_%s - J_{%s,{\rm ref}}$" % (args.jcomp, args.jcomp)
 
-    # Figure.
-    fig = plt.figure(figsize=(16.0, 7.2))
-    box, view = (xlim, ylim, zmax), (args.elev, args.azim)
+    return SimpleNamespace(xx=xx, yy=yy, state=state, meta=meta, shear=shear, ref_path=ref_path, ref_meta=ref_meta,
+                           tracer=tracer, X_nulls=X_nulls, band=band, lines=lines, rope=rope, report=report,
+                           xlim=xlim, ylim=ylim, zmax=zmax, box=(xlim, ylim, zmax), view=(args.elev, args.azim),
+                           xw=xw, yw=yw, win=win, X=X, Y=Y, drho=drho, dmax=dmax, rho_norm=rho_norm,
+                           jfield=jfield, jmax=jmax, j_norm=j_norm, j_cmap=j_cmap, jlabel=jlabel)
+
+
+def draw_density_3d(fig, ax, cax, d, args, orientation="vertical", label=None):
+    # The 3D view of frame_data d: the field lines over the plane z = 0 coloured by the density change,
+    # with its colorbar in cax (or beside the axes if cax is None), labelled label (default: the change
+    # and where it is drawn).
     rlabel = r"$(\rho - \rho_{\rm ref})/\rho_{\rm ref}$"
     where = {"both": "$|\\cdot| > %g$", "positive": "$> %g$", "negative": "$< -%g$"}[args.rho_sign] % args.rho_margin
-    cbrange = {"both": None, "positive": (args.rho_margin, dmax), "negative": (-dmax, -args.rho_margin)}[args.rho_sign]
+    cbrange = {"both": None, "positive": (args.rho_margin, d.dmax), "negative": (-d.dmax, -args.rho_margin)}[args.rho_sign]
+    draw_panel(ax, d.X, d.Y, d.drho, d.rho_norm, plt.get_cmap("RdBu_r"), args.rho_margin, d.lines, d.shear, d.box, d.view,
+               label or "%s at $z=0$  (drawn where %s)" % (rlabel, where), fig, args, sign=args.rho_sign,
+               cbrange=cbrange, log=args.rho_scale == "log", cax=cax, orientation=orientation)
+
+
+def plot_record(path, args):
+    d = frame_data(path, args)
+    report = d.report
+
+    # Figure.
+    fig = plt.figure(figsize=(16.0, 7.2))
     # Layout with the 2D panel, in figure fractions: the 3D box fills BOX3D (the x and z tick labels go
     # outside it, below and to the right), its colorbar right of it; the 2D panel and its colorbar.
     BOX3D, CBAR3D = (0.07, 0.11, 0.39, 0.95), (0.425, 0.18, 0.011, 0.64)
@@ -590,31 +620,29 @@ def plot_record(path, args):
     else:
         ax1 = fig.add_axes([0.0, 0.0, 0.5, 1.0], projection="3d", computed_zorder=False)
         cax1 = fig.add_axes(CBAR3D)
-    draw_panel(ax1, X, Y, drho, rho_norm, plt.get_cmap("RdBu_r"), args.rho_margin, lines, shear, box, view,
-               "%s at $z=0$  (drawn where %s)" % (rlabel, where), fig, args, sign=args.rho_sign, cbrange=cbrange,
-               log=args.rho_scale == "log", cax=cax1)
+    draw_density_3d(fig, ax1, cax1, d, args)
     if args.jpanel != "3d":
         place_3d(fig, ax1, BOX3D)
     if args.jpanel == "3d":
         ax2 = fig.add_subplot(1, 2, 2, projection="3d", computed_zorder=False)
-        draw_panel(ax2, X, Y, jfield, j_norm, j_cmap, args.j_margin, lines, shear, box, view,
-                   "%s at $z=0$  (drawn where $|\\cdot| > %g$)" % (jlabel, args.j_margin), fig, args)
+        draw_panel(ax2, d.X, d.Y, d.jfield, d.j_norm, d.j_cmap, args.j_margin, d.lines, d.shear, d.box, d.view,
+                   "%s at $z=0$  (drawn where $|\\cdot| > %g$)" % (d.jlabel, args.j_margin), fig, args)
     else:
         # The 2D panel (equal scales in x and y), its colorbar to its right.
         l, b, h = PANEL2D
-        w = h*fig.get_figheight()/fig.get_figwidth()*(2*xlim)/ylim
+        w = h*fig.get_figheight()/fig.get_figwidth()*(2*d.xlim)/d.ylim
         ax2 = fig.add_axes([l, b, w, h])
         cax = fig.add_axes([l + w + 0.02, b + 0.1*h, 0.011, 0.8*h])
-        kinds = draw_jz_psi(ax2, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X_nulls, band)
+        kinds = draw_jz_psi(ax2, cax, d.xx, d.yy, d.state, d.win, d.xw, d.yw, args, d.tracer, d.shear, d.X_nulls, d.band)
         report.append("  2D contour pieces: " + ", ".join("%i %s" % (n, k) for k, n in sorted(kinds.items())))
 
     name = os.path.basename(path)
-    title = name + ("" if shear is None else "   shear = %.4f" % shear)
-    if meta:
-        title = "%s   step %i   t = %.2f   shear = %.4f" % (name, meta["nstep"], meta["timeSIM"], meta["shearMAX"])
-    title += "        reference: %s" % os.path.basename(ref_path)
-    if ref_meta:
-        title += " (t = %.3g)" % ref_meta["timeSIM"]
+    title = name + ("" if d.shear is None else "   shear = %.4f" % d.shear)
+    if d.meta:
+        title = "%s   step %i   t = %.2f   shear = %.4f" % (name, d.meta["nstep"], d.meta["timeSIM"], d.meta["shearMAX"])
+    title += "        reference: %s" % os.path.basename(d.ref_path)
+    if d.ref_meta:
+        title += " (t = %.3g)" % d.ref_meta["timeSIM"]
     fig.suptitle(title, fontsize=14, y=0.985)
     if args.jpanel == "3d":
         fig.subplots_adjust(left=0.0, right=0.97, bottom=0.0, top=0.93, wspace=0.05)
@@ -625,11 +653,12 @@ def plot_record(path, args):
     fig.savefig(out, dpi=args.dpi)
     plt.close(fig)
 
-    print("%s -> %s   (--zmax %.4g --drho-max %.4g%s)" % (name, out, zmax, dmax, " --jmax %.4g" % jmax if args.jpanel == "3d" else ""))
+    print("%s -> %s   (--zmax %.4g --drho-max %.4g%s)" % (name, out, d.zmax, d.dmax, " --jmax %.4g" % d.jmax if args.jpanel == "3d" else ""))
     print("\n".join(report))
 
 
-def main():
+def build_parser():
+    # The command line (plot_reel.py builds on it).
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("records", nargs="+", help="record files written by the MHD code (e.g. V1.14_n30001)")
     ap.add_argument("--ref", help="reference record for the changes (default: the run's step-1 record, <run>_n1)")
@@ -682,7 +711,11 @@ def main():
     ap.add_argument("--tint-alpha", type=float, default=0.35, help="opacity of the faint tint marking the rest of the plane (default: %(default)s)")
     ap.add_argument("--lw", type=float, default=1.15, help="field line width (default: %(default)s)")
     ap.add_argument("--dpi", type=int, default=120, help="(default: %(default)s)")
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
 
     for path in args.records:
         try:
