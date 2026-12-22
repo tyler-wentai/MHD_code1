@@ -234,6 +234,23 @@ def flux_rope_lines(tracer, X, O, nlevels, turns, min_depth):
     return helices, info, (yO, pO, sep)
 
 
+def window_weights(coords, edge):
+    # For a window ending at edge: the number n of grid nodes before it, and the weight w of node n in
+    # the linear interpolation at the edge (w = 1: the edge is a node).
+    n = np.searchsorted(coords, edge)           # first node >= edge
+    if n >= len(coords) - 1 or coords[n] == edge:
+        return min(n, len(coords) - 1), 1.
+    return n, (edge - coords[n-1])/(coords[n] - coords[n-1])
+
+
+def clip_to_window(f, weights, axis=0):
+    # The values of f at the nodes before the window edge, plus the value interpolated on the edge.
+    n, w = weights
+    f = np.moveaxis(f, axis, 0)
+    edge = f[n] if w == 1. else (1. - w)*f[n-1] + w*f[n]
+    return np.moveaxis(np.concatenate((f[:n], edge[None])), 0, axis)
+
+
 def mirror(f, parity):
     # f(x >= 0, y) -> f on -x..x, using its parity in x (+1 even, -1 odd).
     return np.concatenate((parity*f[::-1], f[1:]), axis=0)
@@ -370,16 +387,18 @@ def plot_record(path, args):
         report.append("  flux rope: O-point at y = %.2f (psi %.4f, separatrix %.4f); helices at psi = %s, z per turn = %s"
                       % (rope[0], rope[1], rope[2], ", ".join("%.4f" % l for l, P in rope_info), ", ".join("%.2f" % P for l, P in rope_info)))
 
-    # The plane z = 0, on the grid nodes inside the window (|x| <= xmax, y <= ymax).
-    ix = np.searchsorted(xx, args.xmax, side="right")
-    jy = np.searchsorted(yy, args.ymax, side="right")
-    xlim, ylim = xx[ix-1], yy[jy-1]
-    X, Y = np.meshgrid(mirror(xx[:ix], -1.), yy[:jy], indexing="ij")
+    # The plane z = 0 on the window |x| <= xmax, y <= ymax: the grid nodes inside it, plus a last row
+    # and column exactly on its edges, interpolated linearly between the grid nodes on either side.
+    xlim, ylim = min(args.xmax, xx[-1]), min(args.ymax, yy[-1])
+    wx, wy = window_weights(xx, xlim), window_weights(yy, ylim)
+    xw, yw = clip_to_window(xx, wx), clip_to_window(yy, wy)
+    X, Y = np.meshgrid(mirror(xw, -1.), yw, indexing="ij")
+    win = lambda f: clip_to_window(clip_to_window(f, wx), wy, axis=1)
 
-    rho, rho_ref = state[:ix,:jy,iRHO], ref[:ix,:jy,iRHO]
+    rho, rho_ref = win(state[:,:,iRHO]), win(ref[:,:,iRHO])
     drho = mirror((rho - rho_ref)/rho_ref, +1.)
 
-    J, J_ref = state[:ix,:jy,iJX:iJZ+1].copy(), ref[:ix,:jy,iJX:iJZ+1].copy()
+    J, J_ref = win(state[:,:,iJX:iJZ+1]), win(ref[:,:,iJX:iJZ+1])
     J[:,0,2], J_ref[:,0,2] = J[:,1,2], J_ref[:,1,2]     # the MHD code does not compute jz on the bottom row
     dJ = J - J_ref
     if args.jcomp == "mag":
