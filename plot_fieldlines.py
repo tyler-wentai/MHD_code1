@@ -69,6 +69,7 @@ For movie frames, fix the scales so they do not change from frame to frame: --zm
 and (with --jpanel 3d) --jmax (each frame prints the values it used).
 """
 import argparse
+import itertools
 import json
 import os
 import re
@@ -84,7 +85,7 @@ from matplotlib.patches import PathPatch
 from matplotlib.textpath import TextPath
 from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import Affine2D
-from mpl_toolkits.mplot3d import art3d
+from mpl_toolkits.mplot3d import art3d, proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import contourpy
 from scipy.interpolate import RegularGridInterpolator
@@ -346,7 +347,26 @@ def plane_text(ax, s, xlim, ylim, size, **kw):
     return patch
 
 
-def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both", cbrange=None, log=False):
+def place_3d(fig, ax, rect):
+    # Position the 3D axes ax (limits, box aspect and view already set) so that the projection of its box
+    # is as large as fits in rect = (left, bottom, right, top), in figure fractions, and centred in it.
+    # A 3D axes draws in a square (in inches) centred in its position, and the projection does not
+    # depend on where that square is: the box's extent in it follows from the view alone.
+    corners = np.array(list(itertools.product(ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d())))
+    px, py, _ = proj3d.proj_transform(*corners.T, ax.get_proj())
+    (vx0, vx1), (vy0, vy1) = ax.viewLim.intervalx, ax.viewLim.intervaly
+    fx = (np.array([px.min(), px.max()]) - vx0)/(vx1 - vx0)     # box extent, in units of the square's side
+    fy = (np.array([py.min(), py.max()]) - vy0)/(vy1 - vy0)
+    W, H = fig.get_figwidth(), fig.get_figheight()
+    left, bottom, right, top = rect
+    side = min((right - left)*W/np.ptp(fx), (top - bottom)*H/np.ptp(fy))
+    x0 = 0.5*(left + right)*W - side*fx.mean()
+    y0 = 0.5*(bottom + top)*H - side*fy.mean()
+    ax.set_position([x0/W, y0/H, side/W, side/H])
+
+
+def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both", cbrange=None, log=False,
+               cax=None):
     xlim, ylim, zlim = box
     side = np.sign(np.sin(np.radians(view[1]))) or 1.0   # sign of z on the viewer's side of z = 0
 
@@ -428,7 +448,10 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
         lo, hi = cbrange
         b = np.linspace(lo, hi, 257) if not log else np.sign(lo)*np.geomspace(abs(lo), abs(hi), 257)
         kw = {"boundaries": np.sort(b)}
-    cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6, pad=0.07, label=cblabel, **kw)
+    if cax is not None:
+        cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, label=cblabel, **kw)
+    else:
+        cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6, pad=0.07, label=cblabel, **kw)
     if cbrange is not None:                     # round ticks, and the cutoff
         a, b = sorted((abs(lo), abs(hi)))
         if log:                                 # 1, 3, 10, 30, ... and both ends
@@ -558,23 +581,30 @@ def plot_record(path, args):
     rlabel = r"$(\rho - \rho_{\rm ref})/\rho_{\rm ref}$"
     where = {"both": "$|\\cdot| > %g$", "positive": "$> %g$", "negative": "$< -%g$"}[args.rho_sign] % args.rho_margin
     cbrange = {"both": None, "positive": (args.rho_margin, dmax), "negative": (-dmax, -args.rho_margin)}[args.rho_sign]
+    # Layout with the 2D panel, in figure fractions: the 3D box fills BOX3D (the x and z tick labels go
+    # outside it, below and to the right), its colorbar right of it; the 2D panel and its colorbar.
+    BOX3D, CBAR3D = (0.07, 0.11, 0.39, 0.95), (0.425, 0.18, 0.011, 0.64)
+    PANEL2D = (0.56, 0.10, 0.80)                 # left, bottom, height (the width follows from the window)
     if args.jpanel == "3d":
-        ax1 = fig.add_subplot(1, 2, 1, projection="3d", computed_zorder=False)
+        ax1, cax1 = fig.add_subplot(1, 2, 1, projection="3d", computed_zorder=False), None
     else:
-        ax1 = fig.add_axes([0.0, 0.0, 0.56, 0.93], projection="3d", computed_zorder=False)
+        ax1 = fig.add_axes([0.0, 0.0, 0.5, 1.0], projection="3d", computed_zorder=False)
+        cax1 = fig.add_axes(CBAR3D)
     draw_panel(ax1, X, Y, drho, rho_norm, plt.get_cmap("RdBu_r"), args.rho_margin, lines, shear, box, view,
                "%s at $z=0$  (drawn where %s)" % (rlabel, where), fig, args, sign=args.rho_sign, cbrange=cbrange,
-               log=args.rho_scale == "log")
+               log=args.rho_scale == "log", cax=cax1)
+    if args.jpanel != "3d":
+        place_3d(fig, ax1, BOX3D)
     if args.jpanel == "3d":
         ax2 = fig.add_subplot(1, 2, 2, projection="3d", computed_zorder=False)
         draw_panel(ax2, X, Y, jfield, j_norm, j_cmap, args.j_margin, lines, shear, box, view,
                    "%s at $z=0$  (drawn where $|\\cdot| > %g$)" % (jlabel, args.j_margin), fig, args)
     else:
-        # The 2D panel at the height of the 3D box, its colorbar to its right.
-        h = 0.77
+        # The 2D panel (equal scales in x and y), its colorbar to its right.
+        l, b, h = PANEL2D
         w = h*fig.get_figheight()/fig.get_figwidth()*(2*xlim)/ylim
-        ax2 = fig.add_axes([0.60, 0.08, w, h])
-        cax = fig.add_axes([0.60 + w + 0.025, 0.08 + 0.1*h, 0.012, 0.8*h])
+        ax2 = fig.add_axes([l, b, w, h])
+        cax = fig.add_axes([l + w + 0.02, b + 0.1*h, 0.011, 0.8*h])
         kinds = draw_jz_psi(ax2, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X_nulls, band)
         report.append("  2D contour pieces: " + ", ".join("%i %s" % (n, k) for k, n in sorted(kinds.items())))
 
