@@ -60,7 +60,8 @@ Without the record's shear (no .json and no --shear) the lines are drawn with th
 
 As a check, Z is compared with D for every line. The red curve on the bottom
 boundary (the x-z plane) is this shear profile z = D(x); the black lines are the x and z axes.
-Both panels mark the plane z = 0 with "simulation domain" (--domain-label) in its top right corner.
+Both panels mark the plane z = 0 with "simulation domain" (--domain-label) in its top left corner (in the
+3D view the text lies in the plane). Axes are labelled x/x_0, y/y_0, z/z_0 (the code's units).
 The grey lines on the bottom boundary are carried by the same flow: the lines that lay at z = z0 at
 t = 0 are now at z0 + D(x).
 
@@ -79,7 +80,11 @@ import matplotlib.pyplot as plt
 from matplotlib import colors
 from matplotlib.cm import ScalarMappable
 from matplotlib.colorbar import Colorbar
+from matplotlib.patches import PathPatch
+from matplotlib.textpath import TextPath
 from matplotlib.ticker import MaxNLocator
+from matplotlib.transforms import Affine2D
+from mpl_toolkits.mplot3d import art3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import contourpy
 from scipy.interpolate import RegularGridInterpolator
@@ -319,6 +324,28 @@ def plane_patches(X, Y, F, norm, cmap, threshold, sign="both"):
     return Poly3DCollection(verts, facecolors=cmap(norm(Fq[keep])), edgecolors="none", linewidths=0, antialiased=False)
 
 
+def every_other_tick(ticks, lo, hi):
+    # Every other tick of the evenly spaced ticks inside lo..hi, keeping 0.
+    t = [v for v in ticks if lo - 1e-9 <= v <= hi + 1e-9]
+    if len(t) < 3:
+        return t
+    step = t[1] - t[0]
+    return [v for v in t if round(v/step) % 2 == 0]
+
+
+def plane_text(ax, s, xlim, ylim, size, **kw):
+    # s lying in the plane z = 0 (the axes' (x, z, y) order: zdir "y"), in its top left corner, letters
+    # size high (in units of length): it is seen in perspective, like the plane.
+    path = TextPath((0, 0), s, size=size)
+    ext = path.get_extents()
+    pad = 0.4*size
+    path = Affine2D().translate(-xlim + pad - ext.x0, ylim - pad - ext.y1).transform_path(path)
+    patch = PathPatch(path, **kw)
+    ax.add_patch(patch)
+    art3d.pathpatch_2d_to_3d(patch, z=0., zdir="y")
+    return patch
+
+
 def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both", cbrange=None, log=False):
     xlim, ylim, zlim = box
     side = np.sign(np.sin(np.radians(view[1]))) or 1.0   # sign of z on the viewer's side of z = 0
@@ -343,7 +370,7 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
     fx, fz = np.meshgrid([-xlim, xlim], [-zlim, zlim], indexing="ij")
     ax.plot_surface(fx, fz, np.zeros_like(fx), color="0.80", alpha=0.35, shade=False, linewidth=0, zorder=0)
     # Material lines on the bottom boundary, carried by the shear flow: the lines that lay at z = z0 at
-    # t = 0 (spaced like the axis ticks) are now at z0 + D(x). Seen from above, the floor in front of the
+    # t = 0 (spaced like the default axis ticks: twice as dense as the labelled ones) are now at z0 + D(x). Seen from above, the floor in front of the
     # plane z = 0 lies below the plane's base on the screen, so they can be drawn under the plane.
     xs = np.linspace(-xlim, xlim, 401)
     D = footpoint_shift(xs, shear) if shear is not None else np.zeros_like(xs)
@@ -363,9 +390,8 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
         patches.set_zorder(2.5)
         ax.add_collection3d(patches)
     ax.plot([-xlim, xlim, xlim, -xlim, -xlim], [0]*5, [0, 0, ylim, ylim, 0], color="0.5", lw=0.8, zorder=3)
-    if args.domain_label:                       # in the plane's top right corner
-        ax.text(0.97*xlim, 0., 0.975*ylim, args.domain_label, ha="right", va="top", fontsize=8, color="0.3", zorder=5,
-                bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1.5))
+    if args.domain_label:                       # in the plane (over its colours, under the field lines)
+        plane_text(ax, args.domain_label, xlim, ylim, 0.03*ylim, facecolor="0.3", edgecolor="none").set_zorder(3.1)
 
     # Coordinate axes through the origin, on the bottom boundary: x (y = z = 0) and z (x = y = 0: the
     # polarity inversion line).
@@ -390,8 +416,10 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
 
     ax.set_box_aspect((2*xlim, 2*zlim, ylim), zoom=args.zoom)
     ax.view_init(elev=view[0], azim=view[1])
-    ax.set_xlabel(r"$x$")
-    ax.set_ylabel(r"$z$")
+    ax.set_xticks(every_other_tick(ax.get_xticks(), -xlim, xlim))
+    ax.set_yticks(every_other_tick(ax.get_yticks(), -zlim, zlim))
+    ax.set_xlabel(r"$x/x_0$")
+    ax.set_ylabel(r"$z/z_0$")
     ax.set_zticks([])                           # no axis for the height y: no ticks, label or line
     ax.zaxis.line.set_visible(False)
     # cbrange: show only this part of the colour scale (the values drawn).
@@ -436,12 +464,14 @@ def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X, ban
     ax.set_xlim(x[0], x[-1])
     ax.set_ylim(yw[0], yw[-1])
     ax.set_aspect("equal")
-    ax.set_xlabel(r"$x$")
-    ax.set_ylabel(r"$y$")
+    ax.set_xticks(every_other_tick(ax.get_xticks(), x[0], x[-1]))
+    ax.set_yticks(every_other_tick(ax.get_yticks(), yw[0], yw[-1]))
+    ax.set_xlabel(r"$x/x_0$")
+    ax.set_ylabel(r"$y/y_0$")
     if args.domain_label:
-        ax.text(0.975, 0.985, args.domain_label, transform=ax.transAxes, ha="right", va="top", fontsize=8, color="0.3",
+        ax.text(0.025, 0.985, args.domain_label, transform=ax.transAxes, ha="left", va="top", fontsize=8, color="0.3",
                 bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1.5))
-    Colorbar(cax, pc, extend="min", label=r"$J_z$  (contours: $\psi$)")
+    Colorbar(cax, pc, extend="min", label=r"$J_z/J_0$  (contours: $\psi$)")
     return kinds
 
 
