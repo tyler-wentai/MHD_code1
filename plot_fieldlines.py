@@ -19,13 +19,20 @@ transparent (the field lines are drawn over it, alike on both sides of it):
   right (--jpanel 3d): |J - J_ref|, drawn where it is above --j-margin (default 1). This is not
          divided by J_ref: the initial field is potential, so J_ref is ~0.
 With --rho-sign positive (negative) the density colorbar shows only the drawn range, +margin..max
-(-max..-margin).
+(-max..-margin). --rho-scale log makes the density colour scale logarithmic above --rho-margin
+(symmetric log: linear within +-margin, which is not drawn).
 
 The 2D panel (default --jpanel 2d) is the view of plot_jz_psi.py: Jz on a fixed colour range
 --jz-min..0, and --psi-levels contours of psi at evenly spaced values between its values on the
 bottom boundary at x = --psi-span and at the origin. psi is fixed there, so each contour is the field
 line through a fixed footpoint (the defaults give the same contours as plot_jz_psi.py). The MHD code
 does not compute Jz on the bottom row (except at the origin); the row above is shown there.
+The contours are coloured like the 3D field lines: a contour through a footpoint is tested as below
+(black, or --recon-color if reconnected), but counts as reconnected only if it crosses the axis below
+the highest X-point (it must have gone through one; this keeps the outer lines, where D ~ 0 and the
+relative test is noise, black); one whose flux is within --xpoint-band of an X-point's
+counts as reconnected if it crosses the axis below that X-point; closed contours (around an O-point:
+the flux rope and any other plasmoid) are in --rope-color; contours that leave the domain are black.
 
 Field lines. A field line lies on a surface psi = const, so its projection on the x-y plane is
 a contour of psi; its z-coordinate follows from dr/dtau = B along the line:
@@ -197,6 +204,25 @@ class FieldLineTracer:
                     best = (hi - lo, line)
         return None if best is None else best[1]
 
+    def classify(self, line, level, shear, recon_tol, X, band):
+        # The kind of the field line on the contour piece line (x >= 0) of psi = level, as the 3D panel
+        # draws it: "rope" (closed), "recon" (reconnected) or "line" (see the docstring).
+        on_axis  = lambda p: abs(p[0] - self.xx[0]) < self.tol
+        on_floor = lambda p: abs(p[1] - self.yy[0]) < self.tol
+        if on_axis(line[0]) and on_axis(line[-1]):
+            return "rope"
+        if on_axis(line[-1]) and on_floor(line[0]):
+            line = line[::-1]
+        if shear is None or not (on_axis(line[0]) and on_floor(line[-1])):
+            return "line"                       # leaves the domain (or unknown shear)
+        if not X or line[0,1] > max(yX for kX, yX, pX in X):
+            return "line"                       # above every X-point: has not reconnected
+        near = [yX for kX, yX, pX in X if abs(level - pX) < band]
+        if near:                                # along a separatrix: below the X-point or not
+            return "recon" if line[0,1] < near[0] else "line"
+        D = footpoint_shift(line[-1,0], shear)
+        return "line" if abs(np.sum(self.dz(line)) - D) <= recon_tol*abs(D) + 1e-9 else "recon"
+
     def dz(self, line):
         # z-increments along a contour: dz = Bz (B_p . dr)/|B_p|^2, B at the segment midpoints.
         mid = 0.5*(line[1:] + line[:-1])
@@ -292,7 +318,7 @@ def plane_patches(X, Y, F, norm, cmap, threshold, sign="both"):
     return Poly3DCollection(verts, facecolors=cmap(norm(Fq[keep])), edgecolors="none", linewidths=0, antialiased=False)
 
 
-def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both", cbrange=None):
+def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cblabel, fig, args, sign="both", cbrange=None, log=False):
     xlim, ylim, zlim = box
     side = np.sign(np.sin(np.radians(view[1]))) or 1.0   # sign of z on the viewer's side of z = 0
 
@@ -366,16 +392,25 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
     ax.set_zticks([])                           # no axis for the height y: no ticks, label or line
     ax.zaxis.line.set_visible(False)
     # cbrange: show only this part of the colour scale (the values drawn).
-    kw = {} if cbrange is None else {"boundaries": np.linspace(cbrange[0], cbrange[1], 257)}
+    kw = {}
+    if cbrange is not None:
+        lo, hi = cbrange
+        b = np.linspace(lo, hi, 257) if not log else np.sign(lo)*np.geomspace(abs(lo), abs(hi), 257)
+        kw = {"boundaries": np.sort(b)}
     cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6, pad=0.07, label=cblabel, **kw)
     if cbrange is not None:                     # round ticks, and the cutoff
-        lo, hi = cbrange
-        ticks = [t for t in MaxNLocator(5).tick_values(lo, hi) if lo + 0.05*(hi - lo) < t <= hi + 1e-9*(hi - lo)]
-        edge = lo if lo > 0 else hi
-        cb.set_ticks(sorted(ticks + [edge]))
+        a, b = sorted((abs(lo), abs(hi)))
+        if log:                                 # 1, 3, 10, 30, ... and both ends
+            m = [f*10.**e for e in range(-4, 5) for f in (1., 3.)]
+            ticks = [t for t in m if a*1.2 < t < b/1.2] + [a, b]
+        else:
+            ticks = [t for t in MaxNLocator(5).tick_values(a, b) if a + 0.05*(b - a) < t <= b*(1 + 1e-9)] + [a]
+        cb.set_ticks(sorted(np.sign(lo)*np.array(ticks)))
+        if log:
+            cb.set_ticklabels(["%g" % t for t in sorted(np.sign(lo)*np.array(ticks))])
 
 
-def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args):
+def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X, band):
     # The 2D panel: Jz and the contours of psi on the window, x < 0 filled in by symmetry (both even in x).
     psi, jz = state[:,:,iPSI], state[:,:,iJZ].copy()
     jz[1:,0] = jz[1:,1]                         # not computed on the bottom row (except at the origin)
@@ -385,13 +420,23 @@ def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args):
     norm = colors.Normalize(args.jz_min, 0.)
     cmap = plt.get_cmap(args.jcmap).reversed()  # Jz < 0: the strongest current at the colormap's dark end
     pc = ax.pcolormesh(x, yw, mirror(win(jz), +1.).T, cmap=cmap, norm=norm, shading="gouraud", rasterized=True)
-    ax.contour(x, yw, mirror(win(psi), +1.).T, levels=levels, colors="k", linewidths=0.5)
+    # The contours, each piece coloured by the kind of field line it is (computed on x >= 0, mirrored).
+    color = {"line": "k", "recon": args.recon_color or "k", "rope": args.rope_color}
+    kinds = {}
+    for level in levels:
+        for line in tracer.contours.lines(level):
+            kind = tracer.classify(line, level, shear, args.recon_tol, X, band)
+            kinds[kind] = kinds.get(kind, 0) + 1
+            lw = 0.5 if kind == "line" else 0.8
+            for sx in (1., -1.):
+                ax.plot(sx*line[:,0], line[:,1], color=color[kind], lw=lw)
     ax.set_xlim(x[0], x[-1])
     ax.set_ylim(yw[0], yw[-1])
     ax.set_aspect("equal")
     ax.set_xlabel(r"$x$")
     ax.set_ylabel(r"$y$")
     Colorbar(cax, pc, extend="min", label=r"$J_z$  (contours: $\psi$)")
+    return kinds
 
 
 def plot_record(path, args):
@@ -403,6 +448,7 @@ def plot_record(path, args):
     # Field lines rooted at the t = 0 footpoints (skipping those along a separatrix), and the flux rope.
     tracer = FieldLineTracer(xx, yy, state)
     X, O = axis_nulls(state[0,:,iPSI], yy)
+    X_nulls = X
     band = args.xpoint_band*state[0,0,iPSI]
     lines, report = [], []
     for x0 in args.feet:
@@ -457,7 +503,10 @@ def plot_record(path, args):
         zmax = max(0.5*xlim, 1.05*zs.max()) if zs.size else 0.5*xlim
 
     dmax = args.drho_max or (np.abs(drho).max() or 1.0)
-    rho_norm = colors.Normalize(-dmax, dmax)
+    if args.rho_scale == "log":
+        rho_norm = colors.SymLogNorm(linthresh=args.rho_margin, linscale=0.2, vmin=-dmax, vmax=dmax, base=10)
+    else:
+        rho_norm = colors.Normalize(-dmax, dmax)
     jmax = args.jmax or (np.abs(jfield).max() or 1.0)
     if args.jcomp == "mag":
         # The colour scale starts at the cutoff: only values above it are drawn.
@@ -478,7 +527,8 @@ def plot_record(path, args):
     else:
         ax1 = fig.add_axes([0.0, 0.0, 0.56, 0.93], projection="3d", computed_zorder=False)
     draw_panel(ax1, X, Y, drho, rho_norm, plt.get_cmap("RdBu_r"), args.rho_margin, lines, shear, box, view,
-               "%s at $z=0$  (drawn where %s)" % (rlabel, where), fig, args, sign=args.rho_sign, cbrange=cbrange)
+               "%s at $z=0$  (drawn where %s)" % (rlabel, where), fig, args, sign=args.rho_sign, cbrange=cbrange,
+               log=args.rho_scale == "log")
     if args.jpanel == "3d":
         ax2 = fig.add_subplot(1, 2, 2, projection="3d", computed_zorder=False)
         draw_panel(ax2, X, Y, jfield, j_norm, j_cmap, args.j_margin, lines, shear, box, view,
@@ -489,7 +539,8 @@ def plot_record(path, args):
         w = h*fig.get_figheight()/fig.get_figwidth()*(2*xlim)/ylim
         ax2 = fig.add_axes([0.60, 0.08, w, h])
         cax = fig.add_axes([0.60 + w + 0.025, 0.08 + 0.1*h, 0.012, 0.8*h])
-        draw_jz_psi(ax2, cax, xx, yy, state, win, xw, yw, args)
+        kinds = draw_jz_psi(ax2, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X_nulls, band)
+        report.append("  2D contour pieces: " + ", ".join("%i %s" % (n, k) for k, n in sorted(kinds.items())))
 
     name = os.path.basename(path)
     title = name + ("" if shear is None else "   shear = %.4f" % shear)
@@ -535,6 +586,8 @@ def main():
     ap.add_argument("--rho-sign", choices=["both", "positive", "negative"], default="both",
                     help="draw the density change where its magnitude exceeds --rho-margin (both), or only where it is "
                          "above +margin (positive: e.g. the dense plasmoid) or below -margin (negative) (default: %(default)s)")
+    ap.add_argument("--rho-scale", choices=["linear", "log"], default="linear",
+                    help="density colour scale; log: logarithmic above --rho-margin (default: %(default)s)")
     ap.add_argument("--rho-margin", type=float, default=0.05,
                     help="draw the density change only where |rho - rho_ref|/rho_ref > this (default: %(default)s)")
     ap.add_argument("--jpanel", choices=["2d", "3d"], default="2d",
