@@ -23,9 +23,9 @@ With --rho-sign positive (negative) the density colorbar shows only the drawn ra
 (symmetric log: linear within +-margin, which is not drawn).
 
 The 2D panel (default --jpanel 2d) is the view of plot_jz_psi.py: Jz on a fixed colour range
---jz-min..0, and --psi-levels contours of psi at evenly spaced values between its values on the
+--jz-min..0 (colormap --jz-cmap), and --psi-levels contours of psi at evenly spaced values between its values on the
 bottom boundary at x = --psi-span and at the origin. psi is fixed there, so each contour is the field
-line through a fixed footpoint (the defaults give the same contours as plot_jz_psi.py). The MHD code
+line through a fixed footpoint (plot_jz_psi.py draws 60; with --psi-levels 60 they are the same). The MHD code
 does not compute Jz on the bottom row (except at the origin); the row above is shown there.
 The contours are coloured like the 3D field lines: a contour through a footpoint is tested as below
 (black, or --recon-color if reconnected), but counts as reconnected only if it crosses the axis below
@@ -59,7 +59,8 @@ psi(x0, y=0) for all t. Let Z be half the z-extent of the line (the integral abo
 Without the record's shear (no .json and no --shear) the lines are drawn with their apex at z = 0.
 
 As a check, Z is compared with D for every line. The red curve on the bottom
-boundary (the x-z plane) is this shear profile z = D(x); the black lines are the coordinate axes.
+boundary (the x-z plane) is this shear profile z = D(x); the black lines are the x and z axes.
+Both panels mark the plane z = 0 with "simulation domain" (--domain-label) in its top right corner.
 The grey lines on the bottom boundary are carried by the same flow: the lines that lay at z = z0 at
 t = 0 are now at z0 + D(x).
 
@@ -362,11 +363,13 @@ def draw_panel(ax, X, Y, F, norm, cmap, threshold, lines, shear, box, view, cbla
         patches.set_zorder(2.5)
         ax.add_collection3d(patches)
     ax.plot([-xlim, xlim, xlim, -xlim, -xlim], [0]*5, [0, 0, ylim, ylim, 0], color="0.5", lw=0.8, zorder=3)
+    if args.domain_label:                       # in the plane's top right corner
+        ax.text(0.97*xlim, 0., 0.975*ylim, args.domain_label, ha="right", va="top", fontsize=8, color="0.3", zorder=5,
+                bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1.5))
 
-    # Coordinate axes through the origin: x (y = z = 0), z (x = y = 0: the polarity inversion
-    # line), y (x = z = 0).
+    # Coordinate axes through the origin, on the bottom boundary: x (y = z = 0) and z (x = y = 0: the
+    # polarity inversion line).
     ax.plot([-xlim, xlim], [0, 0], [0, 0], color="k", lw=1.0, zorder=3.2)
-    ax.plot([0, 0], [0, 0], [0, ylim], color="k", lw=1.0, zorder=3.2)
     floor_curve(np.zeros(3), np.array([-zlim, 0., zlim]), color="k", lw=1.0, zorder=3.2)
 
     # Shear profile: where the bottom-boundary plasma that lay on the x-axis at t = 0 is now,
@@ -418,7 +421,7 @@ def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X, ban
     levels = np.linspace(lo, psi[0,0], args.psi_levels + 2)[1:-1]
     x = mirror(xw, -1.)
     norm = colors.Normalize(args.jz_min, 0.)
-    cmap = plt.get_cmap(args.jcmap).reversed()  # Jz < 0: the strongest current at the colormap's dark end
+    cmap = plt.get_cmap(args.jz_cmap).reversed() # Jz < 0: the strongest current at the colormap's dark end
     pc = ax.pcolormesh(x, yw, mirror(win(jz), +1.).T, cmap=cmap, norm=norm, shading="gouraud", rasterized=True)
     # The contours, each piece coloured by the kind of field line it is (computed on x >= 0, mirrored).
     color = {"line": "k", "recon": args.recon_color or "k", "rope": args.rope_color}
@@ -427,7 +430,7 @@ def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X, ban
         for line in tracer.contours.lines(level):
             kind = tracer.classify(line, level, shear, args.recon_tol, X, band)
             kinds[kind] = kinds.get(kind, 0) + 1
-            lw = 0.5 if kind == "line" else 0.8
+            lw = args.psi_lw if kind == "line" else 1.4*args.psi_lw
             for sx in (1., -1.):
                 ax.plot(sx*line[:,0], line[:,1], color=color[kind], lw=lw)
     ax.set_xlim(x[0], x[-1])
@@ -435,6 +438,9 @@ def draw_jz_psi(ax, cax, xx, yy, state, win, xw, yw, args, tracer, shear, X, ban
     ax.set_aspect("equal")
     ax.set_xlabel(r"$x$")
     ax.set_ylabel(r"$y$")
+    if args.domain_label:
+        ax.text(0.975, 0.985, args.domain_label, transform=ax.transAxes, ha="right", va="top", fontsize=8, color="0.3",
+                bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1.5))
     Colorbar(cax, pc, extend="min", label=r"$J_z$  (contours: $\psi$)")
     return kinds
 
@@ -593,19 +599,25 @@ def main():
     ap.add_argument("--jpanel", choices=["2d", "3d"], default="2d",
                     help="right panel: Jz and the psi contours in 2D, or the 3D view over the change of J (default: %(default)s)")
     ap.add_argument("--jz-min", type=float, default=-12.0, help="2D panel: colour range of Jz, jz_min..0 (default: %(default)s)")
-    ap.add_argument("--psi-levels", type=int, default=60, help="2D panel: number of psi contours (default: %(default)s)")
+    ap.add_argument("--psi-levels", type=int, default=40, help="2D panel: number of psi contours (default: %(default)s)")
+    ap.add_argument("--psi-lw", type=float, default=0.9,
+                    help="2D panel: width of the black psi contours; the coloured ones are 1.4x wider (default: %(default)s)")
+    ap.add_argument("--jz-cmap", default="Reds",
+                    help="2D panel: colormap of Jz, applied so that 0 is its light end and --jz-min its dark end (default: %(default)s)")
     ap.add_argument("--psi-span", type=float, default=12.0,
                     help="2D panel: the psi contours span psi(x, 0) for 0 < x < psi_span (default: %(default)s)")
     ap.add_argument("--j-margin", type=float, default=1.0,
                     help="draw the current change only where |J - J_ref| > this (default: %(default)s)")
     ap.add_argument("--drho-max", type=float, help="density change colour range: -max..max (default: this frame's max)")
     ap.add_argument("--jmax", type=float, help="colour range of |J - J_ref|: 0..jmax, or -jmax..jmax for a component (default: this frame's max)")
-    ap.add_argument("--jcmap", default="YlOrBr", help="colormap of |J - J_ref|, or (reversed) of Jz in the 2D panel (default: %(default)s)")
+    ap.add_argument("--jcmap", default="YlOrBr", help="colormap of |J - J_ref| in the 3D J panel (default: %(default)s)")
     ap.add_argument("--jcomp", choices=["mag", "x", "y", "z"], default="mag",
                     help="|J - J_ref|, or the change of one component (default: %(default)s)")
     ap.add_argument("--elev", type=float, default=22.0, help="view elevation in degrees (default: %(default)s)")
     ap.add_argument("--azim", type=float, default=-70.0, help="view azimuth in degrees (default: %(default)s)")
     ap.add_argument("--zoom", type=float, default=0.95, help="size of the 3D box in its panel (default: %(default)s)")
+    ap.add_argument("--domain-label", default="simulation domain",
+                    help="label in the top right corner of the plane z = 0 ('' for none; default: %(default)s)")
     ap.add_argument("--shear-color", default="red", help="colour of the shear profile (default: %(default)s)")
     ap.add_argument("--tint-alpha", type=float, default=0.35, help="opacity of the faint tint marking the rest of the plane (default: %(default)s)")
     ap.add_argument("--lw", type=float, default=1.15, help="field line width (default: %(default)s)")
