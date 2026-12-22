@@ -454,7 +454,7 @@ def main():
                     help="skip lines whose flux is within this fraction of psi(0,0) of an X-point's (default: %(default)s)")
     ap.add_argument("--rope-levels", type=int, default=3, help="number of helical field lines drawn in the flux rope (0: none; default: %(default)s)")
     ap.add_argument("--rope-turns", type=int, default=2, help="turns drawn of each flux-rope line (default: %(default)s)")
-    ap.add_argument("--rope-color", default="k", help="colour of the flux-rope lines (default: %(default)s)")
+    ap.add_argument("--rope-color", default="tab:purple", help="colour of the flux-rope lines (default: %(default)s)")
     ap.add_argument("--xmax", type=float, default=5.0, help="plot |x| <= xmax (default: %(default)s)")
     ap.add_argument("--ymax", type=float, default=12.0, help="plot 0 <= y <= ymax (default: %(default)s)")
     ap.add_argument("--zmax", type=float, help="plot |z| <= zmax (default: fit the field lines)")
