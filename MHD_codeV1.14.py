@@ -22,15 +22,15 @@ from scipy.sparse.linalg import splu
 # INPUT and NORMALIZED VALUES : -------------------------
 runNAME     = "V1.14"           # prefix of the recorded state files and diagnostic plots
 
-restartLOG  = True              # True: continue from restartFILE; False: start from the initial equilibrium
-restartFILE = "V1.12_n71401"    # a state file written by record()
+restartLOG  = False             # True: continue from restartFILE; False: start from the initial equilibrium
+restartFILE = "V1.12_n71401"    # a state file written by record() (used only if restartLOG)
 
-    # Step counter, simulated time and shear at the start of the run. A restart reads
-    # them from restartFILE + ".json" when that file exists (record() writes one since
-    # V1.14); otherwise the values set here are used.
-nstep       = 71401
-timeSIM     = 1080.06           # simulated time
-shearMAX    = 10.5506           # simulated shear
+    # Step counter, simulated time and shear at the start of the run (0 for a fresh start).
+    # A restart reads them from restartFILE + ".json" when that file exists (record() writes
+    # one since V1.14); otherwise the values set here are used.
+nstep       = 0
+timeSIM     = 0.                # simulated time
+shearMAX    = 0.                # simulated shear
 nstep_end   = 85001             # the run stops once nstep reaches nstep_end
 
 recEVERY    = 300               # record the state at steps 1, 1+recEVERY, 1+2*recEVERY, ... and at the last step
@@ -38,22 +38,39 @@ printEVERY  = 50                # print a status line every printEVERY steps
 plotLOG     = False             # also save a diagnostic plot with every record
 showINITPLOTS = False           # show the grid and initial-state plots at startup (the run waits until closed)
 
-semiLOG     = True              # semi-implicit operator on. V1.13 ran with it off (always zero, by a bug):
-                                # set False to continue a V1.13 run with the same numerics.
+semiLOG     = False             # semi-implicit operator (Harned & Schnack 1986). It only pays off with a time
+                                # step beyond the explicit limit (cfl > ~1); at cfl = 0.5 it changes little and
+                                # makes a step ~8x slower. V1.13 ran with it off (always zero, by a bug).
 visc1LOG    = True
-visc2LOG    = True
+visc2LOG    = True              # extra smoothing near the bottom (viscCOEF2, below)
 gravLOG     = True
-resiLOG     = False             # resistivity on from the first step, or else...
-tRESI       = 1080.             # ...from the first step that starts at timeSIM > tRESI (np.inf: never)
+rhoDIFF     = 0.                # mass diffusion coefficient D: d(rho)/dt += D*lap(rho - rho_initial) (0: none). It
+                                # smooths density spikes the grid cannot hold, e.g. at the centre of a resolved current
+                                # sheet (non-physical; D ~ eta, e.g. 1e-4). Explicit, in substeps if needed.
+rhoFLOOR    = 0.                # density floor, as a fraction of the initial density at the same point (0: none).
+                                # The resistive current sheet is thinner than the grid, and the density in it can
+                                # otherwise go negative (non-conservative: mass is added where the floor acts).
+cornerLOG   = True              # the top-right corner copies its inner diagonal neighbour (False: extrapolated
+                                # along both open boundaries, as in V1.13, which can drive the thin gas there negative)
+rhoBOTLOG   = True              # bottom density as in Choe & Lee (1996, ApJ 472, 360, sec. 3.1): held at its
+                                # initial value, with mass flowing between it and the first row above, so the
+                                # base is a density reservoir. False: as in V1.13, the base drains as the arcade
+                                # expands (to ~0.03 by shear 10), and the run fails at the start of reconnection.
+resiLOG     = False             # resistivity at full strength (resiCOEF) from the first step, or else...
+tRESI       = 1080.             # ...switched on at timeSIM = tRESI (np.inf: never) and...
+tRESIRAMP   = 100.              # ...raised linearly from 0 to resiCOEF over tRESIRAMP (0: at once)
 
-viscCOEF1   = 1./150.           # coef of viscosity for general domain smoothing
+viscCOEF1   = 1./150.           # coef of (kinematic) viscosity everywhere (2e-3, i.e. 2x Choe & Lee, is
+                                # unstable here: grid-scale vz oscillations grow; see MHD_Code_SUMMARY.txt)
 viscCOEF2   = 1./20.            # coef of viscosity for specific smoothing near the bottom boundary
 visc2SCALE  = 0.7               # height scale of the viscCOEF2 smoothing profile s2COEF
-resiCOEF    = 1./1000.          # coef of resistivity
+resiCOEF    = 1.0e-4            # coef of resistivity (Choe & Lee 1996 use 1e-5)
 
 vzMAX       = 1.0e-2            # max z-direction shear speed ratioed to normalized v
-tACC        = 50.               # time required for shear to accelerate (decelerate) to max speed vzMAX (zero)
-tDEC        = 1030.             # time at which deceleration of the shearing motion begins
+tACC        = 50.               # time required for shear to accelerate to max speed vzMAX
+tDECRAMP    = tRESIRAMP         # time for the shear to slow down linearly to zero (= the resistivity ramp)...
+tDEC        = tRESI - tDECRAMP  # ...starting at tDEC: here the shear stops just as the resistivity switches on
+                                # (tDEC = tRESI instead: it slows down while the resistivity turns on)
 
 cfl         = 0.500
 alpha       = 0.52              # predictor time-centering coef (must satisfy 0.5<alpha<1.0)
@@ -69,21 +86,70 @@ cLIGHT      = 93.75             # normalized speed of light: the run stops if an
 
 
 # GRID --------
-mxp = int(121)  # max number of points in x
-myp = int(159)  # max number of points in y
-
 unifrmLOG = False               # Uniform grid: TRUE or FALSE
-xmin, xmax = 0., 5.0            # extent of a uniform grid (xmin must be 0: symmetry boundary)
-ymin, ymax = 0., 5.0            # (a non-uniform grid starts at xmin, ymin; its extent follows from the spacing)
+xmin, xmax = 0., 65.            # extent of the grid (xmin must be 0: symmetry boundary)
+ymin, ymax = 0., 110.
+mxpUNI, mypUNI = 121, 159       # number of points of a uniform grid
 
-    # Non-uniform grid: the spacing grows from d_MIN to d_MAX as a tanh of the grid index.
-dxMIN       = 1./20.
-dxMAX       = 15.80*dxMIN
-dyMIN       = 1./11.
-dyMAX       = 12.0*dyMIN
+    # Non-uniform grid: the spacing grows from d_MIN at the origin to d_MAX as a tanh of the grid
+    # index, centred on index i_CENTER and spread over about SPREAD points. The grid has as many
+    # points as it takes to reach xmax, ymax with cells no larger than d_MAX (the largest spacing
+    # is then lowered slightly so that the last point lands exactly on xmax, ymax). A larger
+    # domain thus adds coarse cells at the outer edges and leaves the inner grid as it is.
+dxMIN, dxMAX = 1./20., 15.80/20.
+dyMIN, dyMAX = 1./11., 12.0/11.
 xSPREAD, ySPREAD = 20., 26.
+xCENTER, yCENTER = 60, 79
+    # Refinement at the symmetry axis, for the resistive current sheet there: the x spacing starts at
+    # dxAXIS on the axis and grows by the factor rAXIS per cell until it meets the profile above, which
+    # it then follows. dxAXIS >= dxMIN: no refinement. (The Sweet-Parker sheet is ~0.015 wide for
+    # eta = 1e-4: dxAXIS = 0.004 puts about 4 cells across it.)
+dxAXIS      = dxMIN
+rAXIS       = 1.05
+
+def tanh_spacing(n, dmin, dmax, spread, center):
+    # Grid spacings d_0 .. d_(n-1): from dmin to dmax as a tanh of the index, centred on center.
+    t = np.tanh((np.arange(n) - center)/spread)
+    return dmin*0.5*(1. - t) + dmax*0.5*(1. + t)
+
+def grid_points(dmin, dmax, spread, center, extent):
+    # The fewest grid points whose spacing reaches extent (the last point is at sum(d_0 .. d_(n-2))).
+    n = center + 2
+    while np.sum(tanh_spacing(n, dmin, dmax, spread, center)[:-1]) < extent*(1. - 1e-12):
+        n += 1
+    return n
+
+def axis_refined_spacing(extent):
+    # x spacings with the axis refinement: dxAXIS*rAXIS^k from the axis, until that reaches the spacing
+    # of the unrefined profile at the same position, then that spacing. The cells beyond the refined
+    # zone are then shrunk by a common factor (just below 1) so that the last point lands on extent;
+    # one more spacing beyond it is appended (for plotting): the number of points is the result's length.
+    nb = grid_points(dxMIN, dxMAX, xSPREAD, xCENTER, extent)
+    db = tanh_spacing(nb, dxMIN, dxMAX, xSPREAD, xCENTER)
+    xb = np.concatenate(([0.], np.cumsum(db[:-1])))             # unrefined grid points
+    d, x, nfine = [], 0., None
+    while x < extent*(1. - 1e-12):
+        dgeo, dbase = dxAXIS*rAXIS**len(d), np.interp(x, xb, db)
+        if (nfine is None and dgeo >= dbase):
+            nfine = len(d)                                      # first cell of the unrefined zone
+        d.append(dgeo if nfine is None else dbase)
+        x += d[-1]
+    d = np.array(d)
+    d[nfine:] *= (extent - d[:nfine].sum())/d[nfine:].sum()
+    return np.append(d, d[-1])
+
+if (unifrmLOG==True):
+    mxp, myp = mxpUNI, mypUNI
+else:
+    if (dxAXIS < dxMIN):
+        dxAXISSPACING = axis_refined_spacing(xmax - xmin)
+        mxp = len(dxAXISSPACING)                                      # number of points in x
+    else:
+        mxp = grid_points(dxMIN, dxMAX, xSPREAD, xCENTER, xmax - xmin)  # number of points in x
+    myp = grid_points(dyMIN, dyMAX, ySPREAD, yCENTER, ymax - ymin)      # number of points in y
 
 dx_min, dy_min = 0., 0.         # set by set_grid()
+dx_max, dy_max = 0., 0.         # set by set_grid()
 
 
 # INITIALIZE --------
@@ -134,7 +200,7 @@ luCACHE = {}                    # LU factorizations of the corrector matrices, r
 
 ### ------------- MAIN FUNCTION ------------- ###
 def main():
-    global nstep, timeSIM, shearMAX, resiLOG
+    global nstep, timeSIM, shearMAX
 
     set_grid()
     set_coef()
@@ -143,11 +209,19 @@ def main():
     velMAX, _, _ = calc_velMAX(cfl)
     dt = cfl*min(dx_min,dy_min)/velMAX
 
-    print("Grid: %i x %i, x in [%.4f, %.4f], y in [%.4f, %.4f]" %(mxp, myp, xx[0], xx[-1], yy[0], yy[-1]))
+    print("Grid: %i x %i, x in [%.4f, %.4f], y in [%.4f, %.4f]; spacing x %.4f-%.4f, y %.4f-%.4f"
+          %(mxp, myp, xx[0], xx[-1], yy[0], yy[-1], dx_min, dx_max, dy_min, dy_max))
     print("dx_min: {a}, dy_min: {b}, dt: {c}" .format(a=dx_min,b=dy_min,c=dt))
-    print("semi-implicit: %s | visc1: %s | visc2: %s | gravity: %s | resistivity: %s (or once t > %g)"
-          %(semiLOG, visc1LOG, visc2LOG, gravLOG, resiLOG, tRESI))
+    print("semi-implicit: %s | visc1: %s | visc2: %s | gravity: %s" %(semiLOG, visc1LOG, visc2LOG, gravLOG))
+    if (resiLOG==True):
+        print("resistivity: eta = %g from the first step" %resiCOEF)
+    else:
+        print("resistivity: eta = 0 until t = %g, then rising linearly to %g at t = %g"
+              %(tRESI, resiCOEF, tRESI + tRESIRAMP))
     print("Steps %i -> %i from sim time %.5f, shear %.5f\n" %(nstep, nstep_end, timeSIM, shearMAX))
+    for name, coef in (("resistivity", resiCOEF), ("mass diffusion", rhoDIFF)):
+        if (diffusion_substeps(coef, dt) > 1):
+            print("%s: %i explicit substeps per step (coef*dt/dx_min^2 = %.2f)" %(name, diffusion_substeps(coef, dt), coef*dt/dx_min**2))
 
     if (restartLOG==False):
         record(dt)          # initial state (a restart's state is already on disk)
@@ -164,9 +238,6 @@ def main():
         # Main Loop -------------------
         while (nstep < nstep_end):
 
-            if (timeSIM > tRESI):
-                resiLOG = True
-
             stepon(dt, alpha, timeSIM, cfl)
             velMAX, iMAX, jMAX = calc_velMAX(cfl)
 
@@ -180,8 +251,8 @@ def main():
             shearFILE.write("%s\n" %shearMAX)
 
             if (nstep%printEVERY==0):
-                print("step %i | t %.5f | shear %.5f | cA_max %.5f at (%i,%i) | c %.4f,%.4f,%.4f,%.4f | %.4f s/step"
-                      %(nstep, timeSIM, shearMAX, velMAX, iMAX, jMAX, *cSPEEDS, (time.time()-tWALL)/nWALL))
+                print("step %i | t %.5f | shear %.5f | eta %.2e | cA_max %.5f at (%i,%i) | c %.4f,%.4f,%.4f,%.4f | %.4f s/step"
+                      %(nstep, timeSIM, shearMAX, resi_eta(timeSIM), velMAX, iMAX, jMAX, *cSPEEDS, (time.time()-tWALL)/nWALL))
                 tWALL, nWALL = time.time(), 0
 
             if ((nstep-1)%recEVERY==0):
@@ -205,12 +276,13 @@ def main():
 
 #
 def set_grid():
-    global dx_min, dy_min
+    global dx_min, dy_min, dx_max, dy_max
     if unifrmLOG==True:
         dxi = float((xmax-xmin)/float(mxp-1))
         dyi = float((ymax-ymin)/float(myp-1))
 
         dx_min, dy_min = dxi, dyi
+        dx_max, dy_max = dxi, dyi
 
         dx[:], xx[:]  = dxi, xmin + np.arange(mxp)*dxi
         dy[:], yy[:]  = dyi, ymin + np.arange(myp)*dyi
@@ -220,8 +292,20 @@ def set_grid():
     else:
         dx_min, dy_min = dxMIN, dyMIN
 
-        dx[:] = 0.5*(dxMAX+dxMIN) + 0.5*(dxMAX-dxMIN)*np.tanh((np.arange(mxp)-int(mxp/2))/xSPREAD)
-        dy[:] = 0.5*(dyMAX+dyMIN) + 0.5*(dyMAX-dyMIN)*np.tanh((np.arange(myp)-int(myp/2))/ySPREAD)
+        # The last grid point, x_min + sum(d_0 .. d_(n-2)), is linear in d_MAX: solve for the d_MAX
+        # (<= dxMAX, dyMAX) that puts it at xmax, ymax.
+        def spacing(n, dmin, spread, center, extent):
+            a = np.sum(tanh_spacing(n, 1., 0., spread, center)[:-1])     # sum of the d_MIN weights
+            b = np.sum(tanh_spacing(n, 0., 1., spread, center)[:-1])     # sum of the d_MAX weights
+            dmax = (extent - dmin*a)/b
+            return tanh_spacing(n, dmin, dmax, spread, center), dmax
+
+        if (dxAXIS < dxMIN):
+            dx[:] = dxAXISSPACING
+            dx_min, dx_max = dxAXIS, dxAXISSPACING.max()
+        else:
+            dx[:], dx_max = spacing(mxp, dxMIN, xSPREAD, xCENTER, xmax - xmin)
+        dy[:], dy_max = spacing(myp, dyMIN, ySPREAD, yCENTER, ymax - ymin)
 
         # x_i = xmin + sum(dx[0:i]); xxx has one more point than xx (for pcolormesh).
         xxx[:] = xmin + np.concatenate(([0.], np.cumsum(dx)))
@@ -462,6 +546,9 @@ def load_record(filename):
     if os.path.exists(metaFILE):
         with open(metaFILE) as f:
             meta = json.load(f)
+        if ("xmax" in meta and (abs(meta["xmax"] - xx[-1]) > 1e-9*xx[-1] or abs(meta["ymax"] - yy[-1]) > 1e-9*yy[-1])):
+            raise ValueError("%s was recorded on a grid with x up to %g, y up to %g; this grid goes to %g, %g."
+                             %(filename, meta["xmax"], meta["ymax"], xx[-1], yy[-1]))
         nstep, timeSIM, shearMAX = int(meta["nstep"]), float(meta["timeSIM"]), float(meta["shearMAX"])
         print("Restart from %s: step, time and shear read from %s." %(filename, metaFILE))
     else:
@@ -471,12 +558,12 @@ def load_record(filename):
 #
 def shear_factor(t):
     # Photospheric shear speed at time t, in units of vzMAX: a linear ramp up over tACC,
-    # constant, then a linear ramp down over tACC starting at tDEC, then zero.
+    # constant, then a linear ramp down over tDECRAMP starting at tDEC, then zero.
     if (t < tACC):
         return t/tACC
-    elif (t >= tDEC and t < (tDEC+tACC)):
-        return 1. - ((t-tDEC)/tACC)
-    elif (t >= (tDEC+tACC)):
+    elif (t >= tDEC and t < (tDEC+tDECRAMP)):
+        return 1. - ((t-tDEC)/tDECRAMP)
+    elif (t >= (tDEC+tDECRAMP)):
         return 0.0
     else:
         return 1.0
@@ -562,8 +649,17 @@ def stepon(dt, alpha, t, cfl):
                     xPRDCT[:,:,4], bxPRDCT, byPRDCT, xPRDCT[:,:,5])
 
     # (5): Add time advance terms to psi and Bz if resistivity is turned on:
-    if (resiLOG==True):
-        calc_resistivity(dt)
+    eta = resi_eta(t)
+    if (eta > 0.):
+        calc_resistivity(dt, eta)
+
+    # (5b): Mass diffusion of the deviation from the initial (hydrostatic) density:
+    if (rhoDIFF > 0.):
+        nsub = diffusion_substeps(rhoDIFF, dt)
+        for k in range(nsub):
+            lapRHO = res_laplacian(x[:,:,0] - rhoINIT, rhoBOTLOG==False)    # (bottom row fixed with rhoBOTLOG)
+            x[:,:,0] += (dt/nsub)*rhoDIFF*lapRHO
+        x[:,:,6]  = x[:,:,0]*gasR*tempINIT
 
     # (6): Update the advanced/updated values of the Bx,By,J:
     calc_bxby(x[:,:,4], bx, by)
@@ -630,6 +726,8 @@ def calc_velPRDCT(xPRDCT, xOLD, cdt, t):
     e0, e1, e2 = dxmCOEF[iR,0]
     for k in range(1,4):
         xPRDCT[iR,jRS,k] = - ( (e1*xPRDCT[iR-1,jRS,k] + e2*xPRDCT[iR-2,jRS,k])/e0 )
+    if (cornerLOG==True):
+        xPRDCT[iR,jT,1:4] = xPRDCT[iR-1,jT-1,1:4]
 
     # (5): Bottom boundary: no converging flow, prescribed shear flow vz
     xPRDCT[:,0,1] = +0.0
@@ -637,10 +735,10 @@ def calc_velPRDCT(xPRDCT, xOLD, cdt, t):
     if (t <= tACC):
         velSHEAR = vzMAX*xx*np.exp(0.5*(1.0 - xx**2))
         xPRDCT[:,0,3] = vz[:,0] + cdt*(velSHEAR/tACC)
-    elif (t>=tDEC and t<(tDEC+tACC)):
+    elif (t>=tDEC and t<(tDEC+tDECRAMP)):
         velSHEAR = vzMAX*xx*np.exp(0.5*(1.0 - xx**2))
-        xPRDCT[:,0,3] = vz[:,0] - cdt*(velSHEAR/tACC)
-    elif (t>(tDEC+tACC)):
+        xPRDCT[:,0,3] = vz[:,0] - cdt*(velSHEAR/tDECRAMP)
+    elif (t>(tDEC+tDECRAMP)):
         xPRDCT[:,0,3] = +0.0
     else:
         xPRDCT[:,0,3] = vz[:,0]
@@ -664,11 +762,25 @@ def advance_scalars(out, base, cdt, rho, vx, vy, vz, psi, bx_, by_, bz):
     o[I,J]    = b[I,J] - cdt*( Dx(fx) + Dy(fy) )
     o[0,J]    = b[0,J] - cdt*( (dfdxc(1,0,vx[1,J],vx[0,J],-vx[1,J])*rho[0,J])       \
                              + DyJ(fy[0])                                           )
+    if (rhoBOTLOG==True):
+        # First row above the bottom: the y-mass-flux divergence from the fluxes at the half points
+        # between rows 0-1 and 1-2, F = (rho*vy) there. With vy = 0 on the bottom, the centred
+        # difference above carries no mass across rows 0-1; this does (Choe & Lee 1996).
+        F01  = 0.25*(rho[:,0] + rho[:,1])*(vy[:,0] + vy[:,1])
+        F12  = 0.25*(rho[:,1] + rho[:,2])*(vy[:,1] + vy[:,2])
+        divF = (F12 - F01)/(0.5*(yy[2] - yy[0]))
+        o[I,1] = b[I,1] - cdt*( DxI(fx[:,1]) + divF[I] )
+        o[0,1] = b[0,1] - cdt*( (dfdxc(1,0,vx[1,1],vx[0,1],-vx[1,1])*rho[0,1]) + divF[0] )
     o[iTOP,jT] = b[iTOP,jT] - ( (d1*(o[iTOP,jT-1] - b[iTOP,jT-1])                   \
                                + d2*(o[iTOP,jT-2] - b[iTOP,jT-2]))/d0 )
     o[iR,jRS]  = b[iR,jRS]  - ( (e1*(o[iR-1,jRS] - b[iR-1,jRS])                     \
                                + e2*(o[iR-2,jRS] - b[iR-2,jRS]))/e0 )
-    o[:,0]    = b[:,0] - cdt*( rho[:,0]*dfdyp(1,0,vy[:,2],vy[:,1],vy[:,0]) )
+    if (cornerLOG==True):
+        o[iR,jT] = b[iR,jT] + (o[iR-1,jT-1] - b[iR-1,jT-1])
+    if (rhoBOTLOG==True):
+        o[:,0] = rhoINIT[:,0]
+    else:
+        o[:,0] = b[:,0] - cdt*( rho[:,0]*dfdyp(1,0,vy[:,2],vy[:,1],vy[:,0]) )
 
     ### ---- psi: d(psi)/dt = -v.grad(psi) ---- ###
     o, b = out[:,:,4], base[:,:,4]
@@ -712,6 +824,8 @@ def advance_scalars(out, base, cdt, rho, vx, vy, vz, psi, bx_, by_, bz):
 
     o[iTOP,jT] = - ( (d1*o[iTOP,jT-1] + d2*o[iTOP,jT-2])/d0 )
     o[iR,jRS]  = - ( (e1*o[iR-1,jRS]  + e2*o[iR-2,jRS])/e0 )
+    if (cornerLOG==True):
+        o[iR,jT] = o[iR-1,jT-1]
 
         # bottom, i=0 (vx = vy = 0 along the bottom and By = 0 at x = 0):
     derv_xa = dfdxc(1,0,vz[1,0],vz[0,0],-vz[1,0])
@@ -730,6 +844,9 @@ def advance_scalars(out, base, cdt, rho, vx, vy, vz, psi, bx_, by_, bz):
                               +   derv_ya*vz[IB,0]      \
                               +   derv_yb*by_[IB,0]     \
                               -   derv_yc*bz[IB,0]      )
+
+    if (rhoFLOOR > 0.):
+        np.maximum(out[:,:,0], rhoFLOOR*rhoINIT, out=out[:,:,0])
 
     ### ---- pressure (isothermal) ---- ###
     out[:,:,6] = out[:,:,0]*gasR*tempINIT
@@ -788,6 +905,18 @@ def calc_cur(bz_IN, psi_IN, cur_IN):
 #
 def calc_cMAX(cfl, rhoPRDCT, bzPRDCT, presPRDCT, bxPRDCT, byPRDCT):
     # Calculates the maximum characteristic speed values: cx, cy, cz, cs
+    # (of the predicted state; stops the run if that state is no longer physical, since a NaN
+    # speed would otherwise pass the speed-of-light check and break the corrector matrices).
+
+    bad = ~(rhoPRDCT > 0.)
+    for f in (bzPRDCT, presPRDCT, bxPRDCT, byPRDCT):
+        bad |= ~np.isfinite(f)
+    if bad.any():
+        i, j = np.argwhere(bad)[0]
+        crash_plot(cfl)
+        raise FloatingPointError("Predicted state: non-finite value or non-positive density at grid point (%i,%i) "
+                                 "(x=%.4f, y=%.4f): step %i, sim time %.5f, shear %.5f."
+                                 %(i, j, xx[i], yy[j], nstep, timeSIM, shearMAX))
 
     sqRHO = np.sqrt(rhoPRDCT)
     cxMAX = np.max(np.abs(bxPRDCT/sqRHO))
@@ -856,8 +985,13 @@ def calc_cMATRIX(s, dt, cCOEF1, cCOEF2):
         add(rL, rL-1,   off_COEF(cCOEF2, dycCOEF[J,1,2], s2L))      # coef for v(0,j-1)
         add(rL, rL+myp, off_COEF(cCOEF1, a0 + a2, s2L))             # coef for v(0+1,j)
 
-    # (c) Top B.C.: zero normal gradient (all i)
+    # (c) Top B.C.: zero normal gradient (all i; with cornerLOG the corner copies v(mxp-2,myp-2))
     rT = ii*myp + jT
+    if (cornerLOG==True):
+        rT = rT[:-1]
+        rC = np.array([iR*myp + jT])
+        add(rC, rC,       1.0)            # coef for v(mxp-1,myp-1)
+        add(rC, rC-myp-1, -1.0)           # coef for v(mxp-2,myp-2)
     add(rT, rT,   dymCOEF[jT,0,0])        # coef for v(i,myp-1)
     add(rT, rT-1, dymCOEF[jT,0,1])        # coef for v(i,myp-2)
     add(rT, rT-2, dymCOEF[jT,0,2])        # coef for v(i,myp-3)
@@ -988,12 +1122,33 @@ def res_laplacian(f, bottomLOG):
 
 
 #
-def calc_resistivity(dt):
-    # Adds the resistive terms d(psi)/dt = eta*lap(psi) and d(Bz)/dt = eta*lap(Bz).
-    lapPSI = res_laplacian(x[:,:,4], False)
-    lapBZ  = res_laplacian(x[:,:,5], True)
-    x[:,:,4] += dt*resiCOEF*lapPSI
-    x[:,:,5] += dt*resiCOEF*lapBZ
+def resi_eta(t):
+    # Resistivity during the step that starts at time t: resiCOEF throughout if resiLOG; else 0
+    # until tRESI, then rising linearly to resiCOEF over tRESIRAMP.
+    if (resiLOG==True):
+        return resiCOEF
+    if (t <= tRESI):
+        return 0.0
+    if (tRESIRAMP <= 0. or t >= tRESI + tRESIRAMP):
+        return resiCOEF
+    return resiCOEF*(t - tRESI)/tRESIRAMP
+
+
+#
+def diffusion_substeps(coef, dt):
+    # Substeps for an explicit diffusion term: stable for coef*dt_sub*(2/dx_min^2 + 2/dy_min^2) <= 1 (80% of it).
+    return max(1, int(np.ceil(coef*dt*(2./dx_min**2 + 2./dy_min**2)/0.8)))
+
+
+#
+def calc_resistivity(dt, eta):
+    # Adds the resistive terms d(psi)/dt = eta*lap(psi) and d(Bz)/dt = eta*lap(Bz), in substeps if needed.
+    nsub = diffusion_substeps(eta, dt)
+    for k in range(nsub):
+        lapPSI = res_laplacian(x[:,:,4], False)
+        lapBZ  = res_laplacian(x[:,:,5], True)
+        x[:,:,4] += (dt/nsub)*eta*lapPSI
+        x[:,:,5] += (dt/nsub)*eta*lapBZ
 
 
 #
@@ -1010,10 +1165,13 @@ def record(dt):
 
     meta = {"runNAME": runNAME, "nstep": int(nstep), "timeSIM": float(timeSIM), "shearMAX": float(shearMAX),
             "dt": float(dt), "cfl": cfl, "alpha": alpha, "mxp": mxp, "myp": myp,
+            "xmax": float(xx[-1]), "ymax": float(yy[-1]), "dxAXIS": dxAXIS, "rAXIS": rAXIS,
             "semiLOG": semiLOG, "cmaxEVERY": cmaxEVERY, "gravLOG": gravLOG,
+            "rhoBOTLOG": rhoBOTLOG, "cornerLOG": cornerLOG, "rhoFLOOR": rhoFLOOR, "rhoDIFF": rhoDIFF,
             "visc1LOG": visc1LOG, "viscCOEF1": viscCOEF1, "visc2LOG": visc2LOG, "viscCOEF2": viscCOEF2,
             "visc2SCALE": visc2SCALE, "resiLOG": resiLOG, "resiCOEF": resiCOEF,
-            "vzMAX": vzMAX, "tACC": tACC, "tDEC": tDEC}
+            "tRESI": tRESI, "tRESIRAMP": tRESIRAMP, "eta": resi_eta(timeSIM),
+            "vzMAX": vzMAX, "tACC": tACC, "tDEC": tDEC, "tDECRAMP": tDECRAMP}
     with open(filename + ".json", "w") as metaFILE:
         json.dump(meta, metaFILE, indent=1)
 
@@ -1059,8 +1217,8 @@ def diagnostic_plotter(cfl):
 
     f_size = 9.0
     fig = plt.figure(figsize=(12.00,6.00))
-    fig.suptitle("%s | vis1,vis2=1/%g,1/%g | resi=%s | shear=%.5f | cfl=%.3f"
-                 %(runNAME, 1./viscCOEF1, 1./viscCOEF2, resiLOG, shearMAX, cfl), fontsize=15)
+    fig.suptitle("%s | vis1,vis2=1/%g,1/%g | eta=%.2g | shear=%.5f | cfl=%.3f"
+                 %(runNAME, 1./viscCOEF1, 1./viscCOEF2, resi_eta(timeSIM), shearMAX, cfl), fontsize=15)
 
     xxxDOUBLE = np.concatenate((-xx[:0:-1], xx, [xx[-1] + (xx[-1] - xx[-2])]))
 
