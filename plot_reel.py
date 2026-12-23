@@ -2,11 +2,14 @@
 From the top: a title and a subtitle; a key to the field-line colours and, in a row under it, the colour scale
 of the density change; the 3D view of plot_fieldlines.py (the field lines over the plane z = 0 coloured by the
 density change), with "solar corona" and the time in the plane's top left corner, its "simulation plane"
-label in the top right and "solar surface" on the bottom boundary; the magnetic energy over the run, drawn up
-to the frame's time, with the footpoint shearing and the resistive phase marked; the credits. The texts are
-set after the imports. Each frame is drawn at --supersample times its size and scaled down.
+label in the top right and "solar surface" on the bottom boundary (with --plane-psi-from, the contours of psi
+on the plane too, coloured like the field lines; with --stage-times, the stage of the eruption, STAGES, lying in
+the plane above its box); the magnetic energy over the run, drawn up to the frame's time, with the footpoint
+shearing and the resistive phase marked; the credits. The texts are set after the imports. Each frame is drawn
+at --supersample times its size and scaled down.
 
     python3 plot_reel.py <frame records> --series records_all.txt --energies energies.csv --outdir reel
+    (the final movie: ... --plane-psi-from 0 --stage-times 1086.76 1190.97)
 
 E_B = integral of (Bx^2 + By^2 + Bz^2)/2 over the simulation plane (per unit length in z; x >= 0, which
 does not change the ratio), shown over E_B(0), from every record listed in the --series file (in time
@@ -22,6 +25,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import patheffects
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyBboxPatch, PathPatch
 from matplotlib.textpath import TextPath
@@ -39,10 +43,11 @@ SEPIA, SHADE, GRID = "#f4ecd8", "#e6d8b8", "#e0d2b0"
 CURVE, TEXT, TEXT2, RULE = "#000000", "#191919", "#5f5444", "#000000"
 
 TITLE = "Birth of a coronal mass ejection"
+STAGES = ("Undergoing footpoint shearing", "Resistivity on and reconnection begins", "Plasmoid ejected")
 CBAR_LABEL = r"Mass density   $(\rho - \rho_0)/\rho_0$:"
 CREDITS = ("Numerical simulation and algorithm based on Choe & Lee (1996)", "Tyler E. Bagwell")
 SUBTITLE = ("Numerical magnetohydrodynamic simulation of sheared magnetic arcades;\n"
-            r"field lines rooted on $z = 0$ at $t = 0$, shown before and after they reconnect.")
+            r"field lines rooted on $z = 0$ at $t = 0$, shown before and after reconnection.")
 
 
 def magnetic_energy(path):
@@ -92,13 +97,14 @@ def draw_energy(ax, E, t, args):
             linespacing=1.0)
 
 
-def flat_text(ax, s, x, y, size, zdir, top=True, right=False, **kw):
+def flat_text(ax, s, x, y, size, zdir, top=True, right=False, center=False, **kw):
     # s lying flat in a plane of the 3D box, seen in perspective: zdir "y" is the plane z = 0 (x and the
-    # height y), zdir "z" the bottom boundary y = 0 (x and z). Its left (or right) end at x, its top (or
+    # height y), zdir "z" the bottom boundary y = 0 (x and z). Its left (or right, or middle) at x, its top (or
     # bottom) at y; letters size high, in units of length. Returns its height.
     path = TextPath((0, 0), s, size=size)
     ext = path.get_extents()
-    path = Affine2D().translate(x - (ext.x1 if right else ext.x0), (y - ext.y1) if top else (y - ext.y0)).transform_path(path)
+    left = ext.x1 if right else 0.5*(ext.x0 + ext.x1) if center else ext.x0
+    path = Affine2D().translate(x - left, (y - ext.y1) if top else (y - ext.y0)).transform_path(path)
     patch = PathPatch(path, edgecolor="none", **kw)
     ax.add_patch(patch)
     art3d.pathpatch_2d_to_3d(patch, z=0., zdir=zdir)
@@ -118,6 +124,23 @@ def round_colorbar(cax, rect, size):
         art.set_clip_path(clip)
     cax.spines["outline"].set_visible(False)
     cax.add_patch(stadium(facecolor="none", edgecolor=TEXT, lw=0.8, zorder=5, clip_on=False))
+
+
+def plane_psi_contours(ax3, d, args):
+    # The contours of psi (the field lines in the plane) drawn on the plane z = 0 of the 3D view, coloured like
+    # the field lines (blue reconnected, purple the flux rope, black the rest), as in plot_fieldlines.py's 2D
+    # panel; x < 0 by symmetry, cut at the window.
+    psi = d.state[:,:,4]
+    lo = np.interp(args.psi_span, d.xx, psi[:,0])
+    color = {"line": "k", "recon": args.recon_color or "k", "rope": args.rope_color}
+    for level in np.linspace(lo, psi[0,0], args.plane_psi_levels + 2)[1:-1]:
+        for line in d.tracer.contours.lines(level):
+            kind = d.tracer.classify(line, level, d.shear, args.recon_tol, d.X_nulls, d.band)
+            for sx in (1., -1.):
+                x, y = sx*line[:,0], line[:,1]
+                out = (np.abs(x) > d.xlim) | (y > d.ylim)
+                ax3.plot(np.where(out, np.nan, x), np.zeros_like(x), np.where(out, np.nan, y), color=color[kind],
+                         lw=args.plane_psi_lw, alpha=0.75, zorder=2.8)
 
 
 def plot_frame(path, args, E):
@@ -156,6 +179,16 @@ def plot_frame(path, args, E):
         bottom = -zlim + 0.5*size
         bottom += flat_text(ax3, "surface", -xlim + 0.5*size, bottom, size, "z", top=False, facecolor="0.3", zorder=1.0) + 0.45*size
         flat_text(ax3, "solar", -xlim + 0.5*size, bottom, size, "z", top=False, facecolor="0.3", zorder=1.0)
+    if args.plane_psi_from is not None and t >= args.plane_psi_from - 0.01:
+        plane_psi_contours(ax3, d, args)
+    if args.stage_times:
+        # The stage of the eruption, lying in the plane z = 0 just above the plane's box (like its labels), centred:
+        # STAGES[k] from the k-th of --stage-times on.
+        k = sum(t >= ts - 0.01 for ts in args.stage_times)
+        widest = max(TextPath((0, 0), stage, size=1.).get_extents().width for stage in STAGES)
+        size = min(0.065*ylim, 2.5*xlim/widest)          # one size for all; the longest a little wider than the plane
+        flat_text(ax3, STAGES[k], 0., ylim + 0.35*name, size, "y", top=False, center=True, facecolor=TEXT, zorder=4.7,
+                  path_effects=[patheffects.withStroke(linewidth=4, foreground=SEPIA)])     # clear of the rope lines
     pf.place_3d(fig, ax3, args.box3d)
 
     # Title, subtitle and the key to the field-line colours, left aligned; the credits at the bottom.
@@ -202,12 +235,19 @@ def main():
     ap.add_argument("--supersample", type=int, default=2,
                     help="draw at this many times the size, then scale down to --size (default: %(default)s)")
     # Layout, in figure fractions (left, bottom, right, top for the 3D box; left, bottom, width, height else).
-    ap.add_argument("--box3d", type=float, nargs=4, default=[0.0, 0.297, 1.0, 0.822])
+    ap.add_argument("--box3d", type=float, nargs=4, default=[0.0, 0.286, 1.0, 0.822])
     ap.add_argument("--cbar-y", type=float, default=0.842, help="height of the colour scale's row")
     ap.add_argument("--cbar-height", type=float, default=0.011, help="height of the colour bar")
     ap.add_argument("--cbar-end", type=float, default=0.905, help="right end of the colour bar")
-    ap.add_argument("--energy-rect", type=float, nargs=4, default=[0.14, 0.108, 0.78, 0.108])
+    ap.add_argument("--energy-rect", type=float, nargs=4, default=[0.14, 0.108, 0.78, 0.0972])
     ap.add_argument("--margin", type=float, default=0.055, help="left edge of the titles, key and credits")
+    ap.add_argument("--plane-psi-from", type=float,
+                    help="from this time on, draw the contours of psi on the plane z = 0 (default: never)")
+    ap.add_argument("--stage-times", type=float, nargs="+",
+                    help="the times from which the stage label (above the plane) says, in turn, the 2nd, 3rd, ... of "
+                         "STAGES (before them: the 1st) (default: no label)")
+    ap.add_argument("--plane-psi-levels", type=int, default=20, help="number of those contours (default: %(default)s)")
+    ap.add_argument("--plane-psi-lw", type=float, default=0.7, help="their width (default: %(default)s)")
     ap.add_argument("--title-y", type=float, default=0.955)
     ap.add_argument("--subtitle-y", type=float, default=0.938)
     ap.add_argument("--key-y", type=float, default=0.874, help="height of the key's row")
@@ -215,6 +255,8 @@ def main():
     ap.add_argument("--rule-end", type=float, default=0.33, help="right end of the thin rules")
     ap.add_argument("--credits-y", type=float, default=0.02)
     args = ap.parse_args()
+    if args.stage_times and len(args.stage_times) != len(STAGES) - 1:
+        ap.error("--stage-times needs %d times, one for each stage after the first" % (len(STAGES) - 1))
     if not args.outdir:
         ap.error("--outdir is required")
     plt.rcParams["font.size"] = 13
